@@ -38,6 +38,10 @@ deploy/{hip3,deribit,kraken}/
 docs/
 ```
 
+## Deploy
+
+See [`docs/DEPLOY.md`](docs/DEPLOY.md) for the isolation table and deploy trees.
+
 ## Migration
 
 See [`docs/MIGRATION.md`](docs/MIGRATION.md) for source SHAs, archive status, and production cutover follow-up.

@@ -11,18 +11,33 @@ Attribution and exact source tips:
 | [arathi-mercat/deribit-btc](https://github.com/arathi-mercat/deribit-btc) | `145a97c088eabdfb01fb5b4213c59c482427eb40` | Deribit BTC public feed |
 | [arathi-mercat/kraken-rs](https://github.com/arathi-mercat/kraken-rs) | `986a7cbc698bdcc5b7f8dd09e49d7191fd4bcd3c` | Kraken EU / Spain public feed |
 
-Import phase keeps venue-local `*-journal` / `*-clickhouse` crates so each tree still compiles. Shared extraction (`feed-journal`, `feed-tcp`, `feed-health`, `feed-clickhouse`) follows in later commits.
+Shared crates now own journal/TCP/health/ClickHouse HTTP insert helpers. Venue
+codecs, `MarketKey`, and `FeedEvent` shapes remain venue-local. Kraken keeps its
+simpler single-file journal adapter (`kraken-journal`) on top of shared framing.
 
-## Production cutover (follow-up only)
+## Production cutover (follow-up only — documented, not executed)
 
-**Do not** migrate live systemd units during the import. After `feed-rs` `main` is green:
+**Do not** migrate live systemd units as part of this monorepo merge. After
+`feed-rs` `main` is green (this repo):
 
-1. Build release binaries from this repo on the host (or CI artifact) under e.g. `/opt/feed-rs`.
-2. Switch **one venue at a time**: update that unit's `WorkingDirectory` / `ExecStart` to the feed-rs binary; leave the other two on their old repos until verified.
-3. Confirm ports, journal paths, CH DB names, and env prefixes match the isolation table in the root README.
-4. Archive old repos only after the corresponding unit runs from feed-rs successfully (or after docs/archive redirect is intentional with no live dependency).
+1. Build release binaries from this repo on the host (or CI artifact), e.g. install under `/opt/feed-rs`:
+   ```sh
+   cargo build --release -p hip3-feed -p deribit-feed -p kraken-feed
+   ```
+2. Switch **one venue at a time**. Update only that unit's `WorkingDirectory` /
+   `ExecStart` to the feed-rs binary; leave the other two on their legacy repos
+   until verified.
+3. Confirm ports, journal paths, CH DB names, and env prefixes match the table in
+   [`DEPLOY.md`](DEPLOY.md) / root README. Deploy env examples:
+   - [`deploy/hip3/hip3-feed.env.example`](../deploy/hip3/hip3-feed.env.example)
+   - [`deploy/deribit/deribit-feed.env.example`](../deploy/deribit/deribit-feed.env.example)
+   - [`deploy/kraken/kraken-feed.env.example`](../deploy/kraken/kraken-feed.env.example)
+4. Smoke with live upstream disabled first (`*_FEED_LIVE=false`), then enable live
+   for the cut-over venue only.
+5. Archive / freeze the corresponding legacy repo only after that venue's unit
+   runs successfully from feed-rs (README redirects are already in place).
 
-Suggested per-venue switch checklist:
+### Per-venue checklist
 
 - [ ] `hip3-feed.service` → `/opt/feed-rs` build; TCP `6002`, health `6003`, DB `hyperliquid`, env `HL_`
 - [ ] `deribit-feed.service` → `/opt/feed-rs` build; TCP `6103`, health `6104`, DB `deribit_btc`, env `DERIBIT_`
@@ -30,4 +45,11 @@ Suggested per-venue switch checklist:
 
 ## Archive status
 
-Old repos (`hip-3`, `deribit-btc`, `kraken-rs`) receive README redirects **after** feed-rs `main` builds and tests pass. Live systemd is not edited as part of this monorepo merge.
+| Legacy repo | README redirect | GitHub archived |
+|-------------|-----------------|-----------------|
+| [hip-3](https://github.com/arathi-mercat/hip-3) | yes (`ca5d1dc`) | yes |
+| [deribit-btc](https://github.com/arathi-mercat/deribit-btc) | yes (`64aa2f1`) | yes |
+| [kraken-rs](https://github.com/arathi-mercat/kraken-rs) | yes (`5af930c`) | yes |
+
+Live systemd cutover remains a follow-up (checklist above); archiving the GitHub
+repos does not change running hosts.

@@ -8,7 +8,7 @@ Prometheus and health probes. It does not change the public TCP feed protocol.
 The listener is controlled by:
 
 - `DERIBIT_HEALTH_HOST` (alias `DERIBIT_HEALTH_HOST`), default `127.0.0.1`
-- `DERIBIT_HEALTH_PORT` (alias `DERIBIT_HEALTH_PORT`), default `6003`
+- `DERIBIT_HEALTH_PORT` (alias `DERIBIT_HEALTH_PORT`), default `6104`
 
 On this host's production env (`deploy/deribit-feed.env.example` and
 `/etc/deribit-btc/deribit-feed.env`), set `DERIBIT_HEALTH_PORT=6104` so health

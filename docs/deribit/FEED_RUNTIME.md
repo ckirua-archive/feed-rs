@@ -10,7 +10,7 @@ Environment settings for the Deribit BTC non-option public feed (`deribit-feed`)
 `estimated_expiration_price.btc_usd`, and `instrument.state` for
 `future`/`spot`/`option` on `BTC`/`USDC` (option kind is lifecycle-only),
 and serves normalized `FeedEvent`s over length-prefixed MessagePack TCP on
-port `6003`.
+port `6103`.
 
 ## Configuration
 
@@ -22,7 +22,7 @@ Load configuration from the process environment with `FeedConfig::from_env()`.
 | `DERIBIT_FEED_WS_URL` | network WS URL | Public Deribit WebSocket endpoint |
 | `DERIBIT_INFO_URL` | network info URL | Metadata endpoint |
 | `DERIBIT_FEED_HOST` | `127.0.0.1` | TCP listen address |
-| `DERIBIT_FEED_PORT` | `6003` | TCP MessagePack listen port (not hip-3 `:6002`) |
+| `DERIBIT_FEED_PORT` | `6103` | TCP MessagePack listen port (not hip-3 `:6002`) |
 | `DERIBIT_META_REFRESH_SECS` | `60` | Metadata refresh interval |
 | `DERIBIT_JOURNAL_DIR` | unset | Optional append-only journal directory |
 | `DERIBIT_JOURNAL_QUEUE_CAPACITY` | `16384` | Bounded journal queue size |
@@ -246,7 +246,7 @@ export DERIBIT_FEED_LIVE=true
 export DERIBIT_INFO_URL=https://api.hyperliquid.xyz/info
 export DERIBIT_FEED_WS_URL=wss://api.hyperliquid.xyz/ws
 export DERIBIT_FEED_HOST=127.0.0.1
-export DERIBIT_FEED_PORT=6003
+export DERIBIT_FEED_PORT=6103
 export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal
 export CLICKHOUSE_HOST=http://clickhouse.example.internal
 export CLICKHOUSE_PORT=8123

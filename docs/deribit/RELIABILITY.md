@@ -110,9 +110,9 @@ export RELIABILITY_AUTHORIZED=YES
 export DERIBIT_NETWORK=mainnet                 # or testnet
 export DERIBIT_INFO_URL=https://api.hyperliquid.xyz/info
 export DERIBIT_FEED_WS_URL=wss://api.hyperliquid.xyz/ws
-export DERIBIT_FEED_PORT=6003
+export DERIBIT_FEED_PORT=6103
 export DERIBIT_HEALTH_HOST=127.0.0.1
-export DERIBIT_HEALTH_PORT=6003
+export DERIBIT_HEALTH_PORT=6104
 export DERIBIT_META_REFRESH_SECS=60
 export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal   # recommended
 # Optional, only when a real ClickHouse sink is explicitly in scope:

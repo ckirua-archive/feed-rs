@@ -13,7 +13,7 @@ Public Deribit BTC non-option market-data feed:
 | `MarketKey` / registry / BTC universe filter | done |
 | REST `get_instruments` discovery | done |
 | Public WS subscribe/reconnect/desired-set | done |
-| book/trades/ticker → `FeedEvent` + MessagePack TCP `:6003` | done |
+| book/trades/ticker → `FeedEvent` + MessagePack TCP `:6103` | done |
 | Journal + ClickHouse `deribit_btc` schema | done |
 | systemd / env / plan docs | done |
 
@@ -35,8 +35,8 @@ Public Deribit BTC non-option market-data feed:
 
 ## Runtime defaults
 
-- Feed TCP MessagePack: `127.0.0.1:6003`
-- Health HTTP: `127.0.0.1:6004` (`/healthz`, `/readyz`, `/metrics`)
+- Feed TCP MessagePack: `127.0.0.1:6103`
+- Health HTTP: `127.0.0.1:6104` (`/healthz`, `/readyz`, `/metrics`)
 - Journal: `/var/lib/deribit-feed/journal`
 - ClickHouse database: `deribit_btc`
 
