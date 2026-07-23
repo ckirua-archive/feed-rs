@@ -1,0 +1,62 @@
+[Unit]
+Description=Kraken EU public market-data feed
+Documentation=file:///opt/kraken-rs/docs/RUNTIME.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=kraken-feed
+Group=kraken-feed
+WorkingDirectory=/opt/kraken-rs
+EnvironmentFile=/etc/kraken-feed/kraken-feed.env
+ExecStart=/opt/kraken-rs/bin/kraken-feed
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStartSec=180s
+TimeoutStopSec=45s
+
+# The feed may accept many local TCP clients and writes a daily journal.
+LimitNOFILE=65536
+LimitNPROC=512
+TasksMax=512
+LimitCORE=0
+UMask=0027
+
+# StateDirectory is created by systemd before ExecStart as kraken-feed:kraken-feed.
+StateDirectory=kraken-feed
+StateDirectoryMode=0750
+RuntimeDirectory=kraken-feed
+RuntimeDirectoryMode=0750
+ReadWritePaths=/var/lib/kraken-feed
+
+# The service needs network access and its state directory, but no host
+# administration or private trading credentials.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

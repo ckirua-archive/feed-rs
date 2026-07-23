@@ -1,0 +1,92 @@
+# Prometheus alert rules for kraken-feed.
+# The live service remains loopback-only; these rules do not add credentials or
+# change the KRAKEN_FEED_LIVE safety gate.
+groups:
+  - name: kraken-feed
+    interval: 30s
+    rules:
+      # Emitted by kraken-feed /metrics. A zero is a fail-closed readiness loss.
+      - alert: KrakenFeedReadinessLost
+        expr: kraken_feed_ready == 0
+
+      # Prometheus emits `up` for every configured scrape target. This catches
+      # a stopped process, which otherwise has no kraken_feed_ready sample.
+      - alert: KrakenFeedMetricsUnavailable
+        expr: up{job="kraken-feed"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed metrics endpoint is unavailable
+          description: Prometheus cannot scrape the loopback health and metrics listener.
+        for: 5m
+        labels:
+          severity: critical
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed is not ready
+          description: The futures-first feed has failed its readiness gate for more than five minutes.
+          runbook: Check /readyz and journalctl -u kraken-feed; do not enable credentials or trading as remediation.
+
+      # Emitted by kraken-feed /metrics.
+      - alert: KrakenFeedUnknownSymbols
+        expr: increase(kraken_feed_unknown_events_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed received unknown symbols
+          description: Unknown-symbol events were observed during the last ten minutes; inspect metadata and symbol normalization.
+
+      # FUTURE METRIC: kraken_feed_reconnects_total is not emitted by the
+      # current health listener. Keep this rule disabled until that counter is
+      # exported by the websocket runtime.
+      - alert: KrakenFeedReconnectSpike
+        expr: increase(kraken_feed_reconnects_total[10m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed websocket reconnect spike
+          description: More than five websocket reconnects occurred in ten minutes.
+
+      # FUTURE METRIC: kraken_feed_upstream_throttles_total must be exported
+      # by the discovery/websocket runtime before this rule can fire.
+      - alert: KrakenFeedThrottleSpike
+        expr: increase(kraken_feed_upstream_throttles_total[10m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed upstream throttling increased
+          description: More than five upstream throttle events occurred in ten minutes.
+
+      # FUTURE METRIC: kraken_feed_spot_pairs is the admitted ES spot count.
+      # It must be exported alongside the configured hard-cap metric before
+      # enabling this alert in production.
+      - alert: KrakenFeedSpotCapViolation
+        expr: kraken_feed_spot_pairs > 50
+        for: 5m
+        labels:
+          severity: critical
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed spot hard cap violated
+          description: The admitted Spain spot pair count is above the configured production cap of 50.
+
+      # FUTURE METRIC: kraken_feed_persistence_failures_total must be emitted
+      # by the journal/ClickHouse persistence path. ClickHouse is default-off in
+      # the example environment, so this alert is inert until that path exists.
+      - alert: KrakenFeedPersistenceFailures
+        expr: increase(kraken_feed_persistence_failures_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: kraken-feed
+        annotations:
+          summary: Kraken feed persistence failures detected
+          description: Journal or optional ClickHouse persistence has reported a failure during the last ten minutes.

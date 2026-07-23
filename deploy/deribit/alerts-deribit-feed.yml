@@ -1,0 +1,52 @@
+# Alert rules for the public deribit-btc data plane only (no auth/OMS).
+# Load via prometheus.yml rule_files after installing to /etc/prometheus/.
+
+groups:
+  - name: deribit-feed
+    rules:
+      - alert: DeribitFeedNotReady
+        expr: deribit_feed_ready == 0
+        for: 2m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed readiness is down"
+          description: "deribit_feed_ready has been 0 for more than 2 minutes. Inspect /readyz on 127.0.0.1:6104."
+
+      - alert: DeribitFeedSubscriptionPending
+        expr: deribit_feed_subscription_pending > 0
+        for: 10m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed subscriptions stuck pending"
+          description: "subscription_pending > 0 for 10m after the post-subscribe settle window."
+
+      - alert: DeribitFeedUnknownSymbols
+        expr: increase(deribit_feed_unknown_symbols_total[5m]) > 0
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed unknown symbols increased"
+          description: "unknown_symbols_total increased in the last 5 minutes."
+
+      - alert: DeribitFeedJournalQueueDrops
+        expr: increase(deribit_feed_journal_queue_drops_total[5m]) > 0
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed journal queue drops"
+          description: "journal_queue_drops_total increased in the last 5 minutes."
+
+      - alert: DeribitFeedMalformedPayloads
+        expr: increase(deribit_feed_malformed_payloads_total[5m]) > 0
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed malformed payloads"
+          description: "malformed_payloads_total increased in the last 5 minutes."

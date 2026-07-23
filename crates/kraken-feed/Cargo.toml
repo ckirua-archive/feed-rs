@@ -1,0 +1,18 @@
+[package]
+name = "kraken-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kraken-types = { path = "../kraken-types" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+rmp-serde.workspace = true
+bytes.workspace = true
+kraken-feed-ws = { path = "../kraken-feed-ws" }
+kraken-journal = { path = "../kraken-journal" }
+kraken-clickhouse = { path = "../kraken-clickhouse" }
+thiserror.workspace = true

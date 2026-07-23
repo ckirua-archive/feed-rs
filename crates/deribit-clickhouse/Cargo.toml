@@ -1,0 +1,16 @@
+[package]
+name = "deribit-clickhouse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+deribit-types = { path = "../deribit-types" }
+deribit-journal = { path = "../deribit-journal" }
+reqwest.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true

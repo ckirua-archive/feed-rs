@@ -1,0 +1,15 @@
+# Scrape fragment for deribit-feed health/metrics on this host.
+# Install alongside prometheus.yml (see docs/PRODUCTION_DEPLOYMENT.md) or
+# merge the job into the main scrape_configs list.
+#
+# Target: loopback health listener (DERIBIT_HEALTH_PORT=6104).
+
+- job_name: deribit-feed
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  metrics_path: /metrics
+  static_configs:
+    - targets: ['127.0.0.1:6104']
+      labels:
+        service: deribit-feed
+        feed: deribit-btc
