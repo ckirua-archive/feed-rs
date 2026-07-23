@@ -1,0 +1,9 @@
+[package]
+name = "feed-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thin shared helpers and errors for feed-rs venue binaries"
+
+[dependencies]
+thiserror.workspace = true
