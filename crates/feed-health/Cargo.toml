@@ -1,0 +1,11 @@
+[package]
+name = "feed-health"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared readiness, metrics, and HTTP health shell for feed-rs"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio.workspace = true

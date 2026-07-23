@@ -1,3 +1,4 @@
+use feed_journal::JournalStream;
 use crate::feed_event::FeedEvent;
 use crate::MarketKey;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,26 @@ pub enum JournalSource {
 }
 
 impl JournalSource {
+    pub const ALL: [Self; 6] = [
+        Self::Symbols,
+        Self::Mids,
+        Self::Contexts,
+        Self::Books,
+        Self::Trades,
+        Self::Status,
+    ];
+
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::Symbols => "feed-symbols.msgpack",
+            Self::Mids => "feed-mids.msgpack",
+            Self::Contexts => "feed-contexts.msgpack",
+            Self::Books => "feed-books.msgpack",
+            Self::Trades => "feed-trades.msgpack",
+            Self::Status => "feed-status.msgpack",
+        }
+    }
+
     pub const fn stream_name(self) -> &'static str {
         match self {
             Self::Symbols => "feed-symbols",
@@ -65,5 +86,16 @@ impl JournalRecord<FeedEvent> {
             FeedEvent::SymbolsSnapshot { .. } | FeedEvent::SymbolsDiff { .. } | FeedEvent::SubscriptionStatus(_) | FeedEvent::WsStatus(_) => None,
         };
         Self::new(received_at_ms, exchange_ts_ms, JournalSource::for_event(&event), market, event)
+    }
+}
+
+
+impl JournalStream for JournalSource {
+    fn file_name(self) -> &'static str {
+        Self::file_name(self)
+    }
+
+    fn stream_name(self) -> &'static str {
+        Self::stream_name(self)
     }
 }

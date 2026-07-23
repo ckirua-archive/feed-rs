@@ -1,0 +1,15 @@
+[package]
+name = "feed-journal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Append-only multi-stream MessagePack journal for feed-rs"
+
+[dependencies]
+rmp-serde.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json = "1"

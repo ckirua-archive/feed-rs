@@ -1,4 +1,4 @@
-use crate::StreamId;
+use crate::JournalStream;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,13 +6,13 @@ use tokio::sync::Notify;
 
 /// A serialized journal payload waiting for the writer task.
 #[derive(Debug)]
-pub struct JournalFrame {
-    pub stream: StreamId,
+pub struct JournalFrame<S: JournalStream> {
+    pub stream: S,
     pub payload: Vec<u8>,
 }
 
-impl JournalFrame {
-    pub fn new(stream: StreamId, payload: Vec<u8>) -> Self {
+impl<S: JournalStream> JournalFrame<S> {
+    pub fn new(stream: S, payload: Vec<u8>) -> Self {
         Self { stream, payload }
     }
 }
@@ -42,20 +42,20 @@ pub struct QueueStats {
     pub closed: bool,
 }
 
-struct Inner {
-    frames: VecDeque<JournalFrame>,
+struct Inner<S: JournalStream> {
+    frames: VecDeque<JournalFrame<S>>,
 }
 
 /// A bounded, non-blocking queue. If full, the oldest frame is discarded.
-pub struct JournalQueue {
+pub struct JournalQueue<S: JournalStream> {
     capacity: usize,
-    inner: Mutex<Inner>,
+    inner: Mutex<Inner<S>>,
     dropped: AtomicU64,
     closed: AtomicBool,
     notify: Notify,
 }
 
-impl JournalQueue {
+impl<S: JournalStream> JournalQueue<S> {
     pub fn new(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             capacity: capacity.max(1),
@@ -71,7 +71,7 @@ impl JournalQueue {
     pub fn capacity(&self) -> usize { self.capacity }
     /// Enqueues without waiting for the writer and reports whether an older
     /// frame had to be evicted.
-    pub fn try_push_outcome(&self, frame: JournalFrame) -> QueuePushOutcome {
+    pub fn try_push_outcome(&self, frame: JournalFrame<S>) -> QueuePushOutcome {
         if self.closed.load(Ordering::Acquire) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return QueuePushOutcome::Closed;
@@ -95,11 +95,11 @@ impl JournalQueue {
     }
 
     /// Compatibility wrapper retaining the historical boolean API.
-    pub fn try_push(&self, frame: JournalFrame) -> bool {
+    pub fn try_push(&self, frame: JournalFrame<S>) -> bool {
         self.try_push_outcome(frame).accepted()
     }
 
-    pub(crate) fn pop(&self) -> Option<JournalFrame> {
+    pub(crate) fn pop(&self) -> Option<JournalFrame<S>> {
         self.inner.lock().expect("journal queue mutex poisoned").frames.pop_front()
     }
 

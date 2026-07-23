@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-tcp = { path = "../feed-tcp" }
+feed-health = { path = "../feed-health" }
+feed-journal = { path = "../feed-journal" }
 deribit-types = { path = "../deribit-types" }
 reqwest.workspace = true
 serde.workspace = true

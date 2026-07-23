@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-journal = { path = "../feed-journal" }
 hip3-types = { path = "../hip3-types" }
 rmp-serde.workspace = true
 serde.workspace = true

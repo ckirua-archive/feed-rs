@@ -2,8 +2,8 @@ use crate::{ApplyResult, FeedCore, FeedCoreError, FeedHealth, MetadataSnapshot};
 use crate::refresh::MetadataRefreshOutcome;
 use deribit_feed_ws::RefreshReport;
 use deribit_journal::{
-    encode_named, EnqueueError, JournalFrame, JournalQueue, JournalWriter, QueuePushOutcome,
-    QueueStats, StreamId, DEFAULT_MAX_FRAME_LEN,
+    encode_named, DeribitEnqueue, EnqueueError, JournalFrame, JournalQueue, JournalWriter,
+    QueuePushOutcome, QueueStats, StreamId, DEFAULT_MAX_FRAME_LEN,
 };
 use deribit_types::{FeedEvent, JournalRecord, RegistrySnapshot, SymbolRegistry};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -118,7 +118,7 @@ pub trait JournalSink: Send + Sync {
 
 impl JournalSink for JournalWriter {
     fn try_enqueue(&self, record: JournalRecord<FeedEvent>) -> Result<bool, EnqueueError> {
-        JournalWriter::try_enqueue(self, record)
+        DeribitEnqueue::try_enqueue(self, record)
     }
 
     fn queue_stats(&self) -> Option<QueueStats> { Some(self.queue().stats()) }

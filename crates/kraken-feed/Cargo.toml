@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-tcp = { path = "../feed-tcp" }
+feed-health = { path = "../feed-health" }
 kraken-types = { path = "../kraken-types" }
 reqwest.workspace = true
 serde.workspace = true

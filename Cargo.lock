@@ -160,6 +160,9 @@ dependencies = [
  "deribit-feed-ws",
  "deribit-journal",
  "deribit-types",
+ "feed-health",
+ "feed-journal",
+ "feed-tcp",
  "reqwest",
  "rmp-serde",
  "serde",
@@ -186,6 +189,7 @@ name = "deribit-journal"
 version = "0.1.0"
 dependencies = [
  "deribit-types",
+ "feed-journal",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -197,6 +201,7 @@ dependencies = [
 name = "deribit-types"
 version = "0.1.0"
 dependencies = [
+ "feed-journal",
  "rmp-serde",
  "serde",
  "serde_bytes",
@@ -240,6 +245,36 @@ name = "feed-core"
 version = "0.1.0"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "feed-health"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "feed-journal"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
+name = "feed-tcp"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
@@ -366,6 +401,9 @@ name = "hip3-feed"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "feed-health",
+ "feed-journal",
+ "feed-tcp",
  "hip3-clickhouse",
  "hip3-feed-ws",
  "hip3-journal",
@@ -395,6 +433,7 @@ dependencies = [
 name = "hip3-journal"
 version = "0.1.0"
 dependencies = [
+ "feed-journal",
  "hip3-types",
  "rmp-serde",
  "serde",
@@ -407,6 +446,7 @@ dependencies = [
 name = "hip3-types"
 version = "0.1.0"
 dependencies = [
+ "feed-journal",
  "rmp-serde",
  "serde",
  "serde_bytes",
@@ -658,6 +698,8 @@ name = "kraken-feed"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "feed-health",
+ "feed-tcp",
  "kraken-clickhouse",
  "kraken-feed-ws",
  "kraken-journal",

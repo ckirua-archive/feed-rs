@@ -84,7 +84,7 @@ async fn truncated_tcp_frame_from_disconnected_client_is_rejected() {
     writer.write_all(&[0, 0, 0]).await.unwrap();
     writer.shutdown().await.unwrap();
     let error = read_frame(&mut reader).await.unwrap_err();
-    assert!(matches!(error, kraken_feed::FrameError::UnexpectedEof));
+    assert!(matches!(error, kraken_feed::FrameError::UnexpectedEof { .. }));
 }
 
 #[tokio::test]

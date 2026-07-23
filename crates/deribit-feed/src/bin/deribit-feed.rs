@@ -348,7 +348,7 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
         "/metrics" => {
             let readiness = state.readiness.read().await.clone();
             let health = state.health.read().await;
-            let mut body = state.metrics.render_prometheus();
+            let mut body = state.metrics.render_prometheus("deribit_feed");
             body.push_str(&format!(
                 "# TYPE deribit_feed_liveness gauge\nderibit_feed_liveness 1\n# TYPE deribit_feed_ready gauge\nderibit_feed_ready {}\n# TYPE deribit_feed_metadata_ready gauge\nderibit_feed_metadata_ready {}\n# TYPE deribit_feed_subscriptions_ready gauge\nderibit_feed_subscriptions_ready {}\n",
                 u8::from(readiness.ready()),

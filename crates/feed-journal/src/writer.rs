@@ -1,5 +1,4 @@
-use crate::{encode_named, record_stream, EnqueueError, JournalFrame, JournalQueue, StreamId, DEFAULT_MAX_FRAME_LEN};
-use deribit_types::{FeedEvent, JournalRecord};
+use crate::{encode_named, EnqueueError, JournalFrame, JournalQueue, JournalStream, DEFAULT_MAX_FRAME_LEN};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,7 +47,7 @@ struct Counters {
 }
 
 impl Counters {
-    fn snapshot(&self, queue: &JournalQueue) -> JournalStats {
+    fn snapshot<S: JournalStream>(&self, queue: &JournalQueue<S>) -> JournalStats {
         JournalStats {
             enqueued: self.enqueued.load(Ordering::Relaxed),
             written: self.written.load(Ordering::Relaxed),
@@ -78,16 +77,16 @@ enum Command {
 }
 
 /// Asynchronous append-only persistence for public, normalized feed records.
-pub struct JournalWriter {
+pub struct JournalWriter<S: JournalStream> {
     root: PathBuf,
     config: JournalConfig,
-    queue: Arc<JournalQueue>,
+    queue: Arc<JournalQueue<S>>,
     counters: Arc<Counters>,
     commands: mpsc::UnboundedSender<Command>,
     handle: Option<JoinHandle<Result<(), JournalError>>>,
 }
 
-impl JournalWriter {
+impl<S: JournalStream> JournalWriter<S> {
     pub async fn open(root: impl AsRef<Path>) -> Result<Self, JournalError> {
         Self::open_with_config(root, JournalConfig::default()).await
     }
@@ -113,20 +112,19 @@ impl JournalWriter {
         let task_root = root.clone();
         let task_config = config.clone();
         let handle = tokio::spawn(async move {
-            run_writer(task_root, task_config, task_queue, task_counters, task_first_error, command_rx).await
+            run_writer::<S>(task_root, task_config, task_queue, task_counters, task_first_error, command_rx).await
         });
         Ok(Self { root, config, queue, counters, commands, handle: Some(handle) })
     }
 
     pub fn root(&self) -> &Path { &self.root }
     pub fn config(&self) -> &JournalConfig { &self.config }
-    pub fn queue(&self) -> &Arc<JournalQueue> { &self.queue }
+    pub fn queue(&self) -> &Arc<JournalQueue<S>> { &self.queue }
     pub fn stats(&self) -> JournalStats { self.counters.snapshot(&self.queue) }
 
     /// Serializes and enqueues without waiting for disk I/O.
-    pub fn try_enqueue<T: Serialize>(&self, record: JournalRecord<T>) -> Result<bool, EnqueueError> {
-        let stream = record_stream(&record);
-        let payload = encode_named(&record, self.config.max_frame_len)?;
+    pub fn try_enqueue_named<T: Serialize>(&self, stream: S, value: &T) -> Result<bool, EnqueueError> {
+        let payload = encode_named(value, self.config.max_frame_len)?;
         let accepted = self.queue.try_push(JournalFrame::new(stream, payload));
         if accepted {
             self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
@@ -134,10 +132,19 @@ impl JournalWriter {
         if accepted { Ok(true) } else { Err(EnqueueError::Closed) }
     }
 
-    pub fn enqueue<T: Serialize>(&self, record: JournalRecord<T>) -> Result<bool, EnqueueError> { self.try_enqueue(record) }
-
-    pub fn try_enqueue_event(&self, event: FeedEvent) -> Result<bool, EnqueueError> {
-        self.try_enqueue(JournalRecord::from_event(event))
+    /// Enqueues an already-serialized MessagePack payload.
+    pub fn try_enqueue_payload(&self, stream: S, payload: Vec<u8>) -> Result<bool, EnqueueError> {
+        if payload.is_empty() || payload.len() > self.config.max_frame_len || payload.len() > u32::MAX as usize {
+            return Err(EnqueueError::FrameTooLarge {
+                length: payload.len(),
+                maximum: self.config.max_frame_len.min(u32::MAX as usize),
+            });
+        }
+        let accepted = self.queue.try_push(JournalFrame::new(stream, payload));
+        if accepted {
+            self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
+        }
+        if accepted { Ok(true) } else { Err(EnqueueError::Closed) }
     }
 
     /// Requests an immediate userspace-buffer flush and waits for its completion.
@@ -148,8 +155,6 @@ impl JournalWriter {
     }
 
     /// Flushes userspace buffers and synchronizes every active append file.
-    /// Replay consumers must call this before treating newly appended frames
-    /// as eligible for durable replay.
     pub async fn sync(&self) -> Result<(), JournalError> {
         let (sender, receiver) = oneshot::channel();
         self.commands.send(Command::Sync(sender)).map_err(|_| JournalError::Closed)?;
@@ -166,22 +171,22 @@ impl JournalWriter {
     }
 }
 
-impl Drop for JournalWriter {
+impl<S: JournalStream> Drop for JournalWriter<S> {
     fn drop(&mut self) {
         self.queue.close();
         if let Some(handle) = self.handle.take() { handle.abort(); }
     }
 }
 
-async fn run_writer(
+async fn run_writer<S: JournalStream>(
     root: PathBuf,
     config: JournalConfig,
-    queue: Arc<JournalQueue>,
+    queue: Arc<JournalQueue<S>>,
     counters: Arc<Counters>,
     first_error: Arc<Mutex<Option<String>>>,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), JournalError> {
-    let mut files: HashMap<StreamId, BufWriter<File>> = HashMap::new();
+    let mut files: HashMap<S, BufWriter<File>> = HashMap::new();
     let mut day = utc_day(SystemTime::now());
     let mut buffered_bytes = 0usize;
     let interval_duration = if config.flush_interval.is_zero() { Duration::from_millis(1) } else { config.flush_interval };
@@ -251,11 +256,11 @@ async fn run_writer(
     }
 }
 
-async fn append_frame(
+async fn append_frame<S: JournalStream>(
     root: &Path,
     day: u32,
-    files: &mut HashMap<StreamId, BufWriter<File>>,
-    frame: JournalFrame,
+    files: &mut HashMap<S, BufWriter<File>>,
+    frame: JournalFrame<S>,
 ) -> Result<usize, std::io::Error> {
     let writer = match files.entry(frame.stream) {
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -271,7 +276,8 @@ async fn append_frame(
     writer.write_all(&frame.payload).await?;
     Ok(4 + frame.payload.len())
 }
-async fn flush_files(files: &mut HashMap<StreamId, BufWriter<File>>) -> Result<(), std::io::Error> {
+
+async fn flush_files<S: JournalStream>(files: &mut HashMap<S, BufWriter<File>>) -> Result<(), std::io::Error> {
     let mut first = None;
     for writer in files.values_mut() {
         if let Err(error) = writer.flush().await { if first.is_none() { first = Some(error); } }
@@ -279,7 +285,7 @@ async fn flush_files(files: &mut HashMap<StreamId, BufWriter<File>>) -> Result<(
     match first { Some(error) => Err(error), None => Ok(()) }
 }
 
-async fn sync_files(files: &mut HashMap<StreamId, BufWriter<File>>) -> Result<(), std::io::Error> {
+async fn sync_files<S: JournalStream>(files: &mut HashMap<S, BufWriter<File>>) -> Result<(), std::io::Error> {
     flush_files(files).await?;
     let mut first = None;
     for writer in files.values_mut() {
@@ -308,7 +314,6 @@ fn utc_day(now: SystemTime) -> u32 {
 }
 
 fn format_day(day: u32) -> String {
-    // Civil date conversion from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = day as i64 + 719_468;
     let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 };
     let doe = z - era * 146_097;

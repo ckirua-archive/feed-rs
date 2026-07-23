@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-journal = { path = "../feed-journal" }
 deribit-types = { path = "../deribit-types" }
 rmp-serde.workspace = true
 serde.workspace = true

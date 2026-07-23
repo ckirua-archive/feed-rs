@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/feed-core",
+    "crates/feed-journal",
+    "crates/feed-tcp",
+    "crates/feed-health",
     "crates/hip3-types",
     "crates/hip3-feed",
     "crates/hip3-feed-ws",

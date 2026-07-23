@@ -1,4 +1,4 @@
-use deribit_journal::{encode_named, read_frames_from_bytes, read_records_from_path, JournalConfig, JournalWriter};
+use deribit_journal::{encode_named, read_frames_from_bytes, read_records_from_path, DeribitEnqueue, EnqueueError, JournalConfig, JournalWriter};
 use deribit_types::{JournalRecord, JournalSource, MarketKey};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -121,7 +121,7 @@ async fn closed_enqueue_is_rejected_and_counted_as_dropped() {
         None,
         SamplePayload { name: "closed".to_owned(), value: 1 },
     ));
-    assert!(matches!(result, Err(deribit_journal::EnqueueError::Closed)));
+    assert!(matches!(result, Err(EnqueueError::Closed)));
     let queued = writer.stats();
     assert_eq!(queued.enqueued, 0);
     assert_eq!(queued.written, 0);

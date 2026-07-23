@@ -1,4 +1,4 @@
-use hip3_journal::{encode_named, read_frames_from_bytes, read_records_from_path, JournalConfig, JournalWriter};
+use hip3_journal::{encode_named, read_frames_from_bytes, read_records_from_path, Hip3Enqueue, JournalConfig, JournalWriter};
 use hip3_types::{JournalRecord, JournalSource, MarketKey};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
