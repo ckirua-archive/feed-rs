@@ -1,5 +1,10 @@
 #![forbid(unsafe_code)]
 
+// Shared HTTP/insert helpers live in `feed_clickhouse`; this crate keeps
+// kraken_eu schema + row projection.
+pub use feed_clickhouse::{preview_error_body, ReplayCheckpoint};
+
+
 use kraken_journal::JournalRecord;
 use kraken_types::{FeedEvent, RegistrySnapshot, Symbol};
 use serde::{Deserialize, Serialize};

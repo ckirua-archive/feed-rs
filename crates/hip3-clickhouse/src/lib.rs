@@ -105,88 +105,21 @@ pub fn parse_clickhouse_endpoint(
     host: &str,
     port: u16,
 ) -> Result<String, ClickHouseConfigError> {
-    let host = host.trim();
-    if host.is_empty() {
-        return Err(ClickHouseConfigError::InvalidSetting(
-            "CLICKHOUSE_HOST",
-            "must not be empty",
-        ));
-    }
-    let candidate = if host.starts_with("http://") || host.starts_with("https://") {
-        host.to_owned()
-    } else {
-        format!("http://{host}")
-    };
-    let mut endpoint = Url::parse(&candidate).map_err(|_| {
-        ClickHouseConfigError::InvalidSetting(
-            "CLICKHOUSE_HOST",
-            "must be a host, host:port, or HTTP(S) URL",
-        )
-    })?;
-    if endpoint.scheme() != "http" && endpoint.scheme() != "https" || endpoint.host_str().is_none()
-    {
-        return Err(ClickHouseConfigError::InvalidSetting(
-            "CLICKHOUSE_HOST",
-            "must use HTTP or HTTPS and include a host",
-        ));
-    }
-    if endpoint.query().is_some() || endpoint.fragment().is_some() {
-        return Err(ClickHouseConfigError::InvalidSetting(
-            "CLICKHOUSE_HOST",
-            "must not contain a query or fragment",
-        ));
-    }
-    if endpoint.port().is_none() {
-        endpoint.set_port(Some(port)).map_err(|_| {
-            ClickHouseConfigError::InvalidSetting("CLICKHOUSE_PORT", "is not valid for this host")
-        })?;
-    }
-    if endpoint.path().is_empty() {
-        endpoint.set_path("/");
-    }
-    validate_clickhouse_endpoint(&endpoint)?;
-    Ok(endpoint.to_string())
-}
-
-fn allow_private_egress() -> bool {
-    env::var("HL_ALLOW_PRIVATE_EGRESS")
-        .ok()
-        .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-}
-
-fn validate_clickhouse_endpoint(endpoint: &Url) -> Result<(), ClickHouseConfigError> {
-    if !endpoint.username().is_empty() || endpoint.password().is_some() {
-        return Err(ClickHouseConfigError::InvalidSetting(
-            "CLICKHOUSE_HOST",
-            "must not contain embedded credentials",
-        ));
-    }
-    if allow_private_egress() {
-        return Ok(());
-    }
-    if let Some(host) = endpoint.host_str() {
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            if is_restricted_egress_ip(ip) {
-                return Err(ClickHouseConfigError::InvalidSetting(
-                    "CLICKHOUSE_HOST",
+    feed_clickhouse::parse_clickhouse_endpoint(host, port, "HL_ALLOW_PRIVATE_EGRESS").map_err(|error| match error {
+        feed_clickhouse::ClickHouseConfigError::InvalidPort(err) => ClickHouseConfigError::InvalidPort(err),
+        feed_clickhouse::ClickHouseConfigError::InvalidSetting(name, reason) => {
+            if reason.contains("private") || reason.contains("link-local") {
+                ClickHouseConfigError::InvalidSetting(
+                    name,
                     "must not target a private or link-local address unless HL_ALLOW_PRIVATE_EGRESS=true",
-                ));
+                )
+            } else {
+                ClickHouseConfigError::InvalidSetting(name, reason)
             }
         }
-    }
-    Ok(())
+    })
 }
 
-fn is_restricted_egress_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback()
-                || (v6.segments()[0] & 0xffc0) == 0xfe80
-                || (v6.segments()[0] & 0xfe00) == 0xfc00
-        }
-    }
-}
 
 impl ClickHouseConfig {
     pub fn from_env() -> Result<Option<Self>, ClickHouseConfigError> {
@@ -915,34 +848,30 @@ async fn insert_rows(
     table: &str,
     rows: &[String],
 ) -> Result<(), ClickHouseError> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut body = rows.join("\n");
-    body.push('\n');
-    let query = format!(
-        "INSERT INTO `{}`.`{}` FORMAT JSONEachRow",
-        config.database, table
-    );
-    let response = client
-        .post(config.base_url())
-        .timeout(CLICKHOUSE_HTTP_TIMEOUT)
-        .query(&[("query", query)])
-        .basic_auth(&config.user, Some(&config.password))
-        .body(body)
-        .send()
-        .await?;
-    if response.status().is_success() {
-        Ok(())
-    } else {
-        let status = response.status();
-        let body = bounded_response_text(response).await?;
-        Err(ClickHouseError::Server {
-            status,
-            body: preview_error_body(&body, DEFAULT_HTTP_ERROR_BODY_PREVIEW_BYTES),
-        })
-    }
+    let base_url = config.base_url();
+    let target = feed_clickhouse::InsertTarget {
+        base_url: &base_url,
+        database: &config.database,
+        user: &config.user,
+        password: &config.password,
+    };
+    feed_clickhouse::insert_json_each_rows(
+        client,
+        &target,
+        table,
+        rows,
+        http_max_response_bytes(),
+    )
+    .await
+    .map_err(|error| match error {
+        feed_clickhouse::ClickHouseHttpError::Http(err) => ClickHouseError::Http(err),
+        feed_clickhouse::ClickHouseHttpError::Server { status, body } => {
+            ClickHouseError::Server { status, body }
+        }
+        feed_clickhouse::ClickHouseHttpError::Body(message) => ClickHouseError::HttpBody(message),
+    })
 }
+
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RetryOutcome {

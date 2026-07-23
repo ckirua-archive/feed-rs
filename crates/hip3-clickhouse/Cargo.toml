@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-clickhouse = { path = "../feed-clickhouse" }
 hip3-types = { path = "../hip3-types" }
 hip3-journal = { path = "../hip3-journal" }
 reqwest.workspace = true

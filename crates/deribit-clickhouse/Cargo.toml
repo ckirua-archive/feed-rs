@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-clickhouse = { path = "../feed-clickhouse" }
 deribit-types = { path = "../deribit-types" }
 deribit-journal = { path = "../deribit-journal" }
 reqwest.workspace = true

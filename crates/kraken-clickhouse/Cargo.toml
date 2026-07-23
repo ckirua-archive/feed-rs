@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+feed-clickhouse = { path = "../feed-clickhouse" }
 kraken-types = { path = "../kraken-types" }
 kraken-journal = { path = "../kraken-journal" }
 reqwest.workspace = true
