@@ -122,6 +122,12 @@ long-term production soak or durability qualification. Longer operational
 soak, failure-recovery, and durability evidence remain outstanding. No
 legal/account eligibility or private-trading claim is made.
 
+The observations in the next section are bounded validation notes, not Phase 1
+venue-acceptance evidence. The 24–72 hour systemd procedure and its required
+timestamped evidence are in [`NEXT_STEPS.md`](NEXT_STEPS.md); until that
+procedure is completed, long-term live readiness, recovery, and durability
+remain unproven.
+
 ### Failure-recovery and continuity drills
 
 On 2026-07-22, recovery drills exercised:

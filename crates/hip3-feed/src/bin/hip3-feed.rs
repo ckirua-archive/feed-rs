@@ -392,9 +392,12 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
 
 #[tokio::main]
 async fn main() {
-    if let Err(error) = run().await {
-        structured_log("error", "process_exit", json!({"error": safe_error(&error)}));
-        std::process::exit(1);
+    match run().await {
+        Ok(()) => structured_log("info", "process_exit", json!({"status": "ok"})),
+        Err(error) => {
+            structured_log("error", "process_exit", json!({"error": safe_error(&error)}));
+            std::process::exit(1);
+        }
     }
 }
 

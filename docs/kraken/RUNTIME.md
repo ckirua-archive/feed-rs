@@ -84,6 +84,12 @@ This is accelerated production-installation validation, not a long-term
 production soak. The ClickHouse HTTP smoke and installation evidence do not
 replace that remaining soak.
 
+Phase 1 acceptance is still outstanding. The required systemd soak, timestamped
+sampling, recovery drills, and restoration evidence are specified in
+[`NEXT_STEPS.md`](NEXT_STEPS.md). No command in this guide or the bounded
+observations above is a substitute for that procedure, and no long-term live
+proof is claimed here.
+
 ## Build and run
 
 Build the workspace and run the feed binary locally:

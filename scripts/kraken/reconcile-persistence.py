@@ -9,6 +9,7 @@ import subprocess
 import sys
 import urllib.parse
 import urllib.request
+import datetime as dt
 from pathlib import Path
 
 
@@ -117,6 +118,7 @@ def main() -> int:
 
     failures = compare(journal, clickhouse)
     result = {"journal": journal, "clickhouse": clickhouse, "match": not failures, "differences": failures}
+    result["observed_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:

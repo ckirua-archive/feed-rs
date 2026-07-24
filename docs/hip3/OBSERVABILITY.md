@@ -158,6 +158,32 @@ staging proof still needs raw/typed `event_id` joins plus checkpoint/dead-letter
 accounting.
 
 
+## Acceptance capture procedure
+
+For every acceptance run, poll `/metrics` and `/readyz` with UTC timestamps and
+write the raw responses to the run evidence directory. At minimum preserve
+`ready`, `metadata_ready`, `subscriptions_ready`, `subscription_pending`,
+`reconnects_total`, `event_age_ms`, `max_event_age_ms`,
+`filtered_events_total`, `unknown_symbols_total`, `malformed_payloads_total`,
+`journal_queue_drops_total`, and `fanout_drops_total`. The HIP-3 reliability
+script writes these values to `metrics.tsv`; its `stats.tsv` nine-column view
+is compatibility output only.
+
+For natural WebSocket expiry, record that no firewall, proxy, process kill, or
+systemd restart was used. A valid recovery sequence is a single startup,
+close/disconnect plus bounded retry, reconnect counter increase, replay batches
+for both Global and Market, and a later timestamped `subscription_pending=0`
+sample without a second startup record. Require zero pending through the final
+sample and investigate any nonzero unknown/malformed/reject/drop counter.
+`filtered_events_total` is retained as expected global-channel filtering, not
+as a failure.
+
+For systemd shutdown, capture the service journal with precise timestamps and
+`systemctl show` before and after the stop. Correlate `shutdown_signal`,
+final journal/ClickHouse statistics, `process_exit`, and service exit status.
+The stop must complete before `TimeoutStopSec=45s`; SIGKILL, timeout, missing
+final accounting, or missing clean `process_exit` is a failed evidence class.
+
 ## Structured logs
 
 Lifecycle and failure records are emitted as one JSON object per line to stderr.

@@ -397,6 +397,42 @@ deployment or soak result. Mark staging retention, disk, alert-delivery, and
 duration evidence separately, and leave them unperformed rather than inferring
 them from deterministic tests.
 
+## Phase 1 evidence handoff
+
+Each live or systemd acceptance run MUST have a UTC start/end interval and an
+immutable evidence directory containing the binary digest, effective environment
+(with passwords removed), `/metrics`/`/readyz` samples, structured journal,
+shutdown timestamps, final sink statistics, and database query output. Keep
+deterministic `hip3-clickhouse` fixture evidence in a separate record: it proves
+raw/typed projection, event-ID, checkpoint, dead-letter, retry, and drain
+accounting against a mock, but it cannot prove upstream expiry/reconnect,
+systemd stop behavior, ClickHouse engine/TTL, disk headroom, or duration.
+
+For the remaining live gate, use `RELIABILITY_REQUIRE_RECONNECT=1` with no
+firewall/proxy/process interruption and record the operator's
+`fault_injection=none` attestation. The run must outlast the selected upstream
+WebSocket lifetime (overnight/24 hours when that lifetime is not known), show
+`reconnects_total` increasing, then show timestamped `subscription_pending=0`
+after replay without a process restart. Retain `feed.log` replay batches and
+the script's `metrics.tsv`; a pre-expiry ready response is not recovery proof.
+
+For each systemd stop, retain `systemctl show`, `systemctl status`, and
+`journalctl -u hip3-feed.service -o short-iso-precise` output. Match the SIGINT
+timestamp to final journal/`ClickHouseStats` and `process_exit`; require a zero
+service status and exit before `TimeoutStopSec=45s`. A timeout, SIGKILL, missing
+final statistics, or missing clean `process_exit` is a blocker/failure, not a
+successful drain.
+
+ClickHouse reconciliation MUST be bounded to the recorded run window. Save
+raw `feed_events` IDs, all typed projection IDs and multiplicities,
+raw-only-symbol IDs, checkpoint rows, dead-letter rows, and explicit drop
+accounting. Every accepted event must appear in its expected raw/typed set or
+durable checkpoint/dead-letter/drop set; the unaccounted set must be empty.
+Do not treat an all-time count, a zero `/metrics` compatibility field, or a
+disabled sink as live durability proof. Missing ClickHouse access, journal
+filesystem access, authorized upstream connectivity, or systemd privileges is
+a concrete `BLOCKED` evidence class.
+
 ## Runtime safety
 
 - Keep `hl-oms` and `hip3-feed` as separate processes.

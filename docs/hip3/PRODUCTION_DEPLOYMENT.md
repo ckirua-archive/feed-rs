@@ -53,7 +53,7 @@ sudo install -o root -g root -m 0644 deploy/hip3-feed.service \
 sudo install -o root -g hip3 -m 0640 deploy/hip3-feed.env.example \
   /etc/hip3/hip3-feed.env
 sudo install -d -o root -g root -m 0755 /opt/hip3/docs
-sudo install -o root -g root -m 0644 docs/PRODUCTION_DEPLOYMENT.md \
+sudo install -o root -g root -m 0644 docs/hip3/PRODUCTION_DEPLOYMENT.md \
   /opt/hip3/docs/PRODUCTION_DEPLOYMENT.md
 ```
 
@@ -226,6 +226,70 @@ With `ProtectSystem=strict`, the service filesystem is read-only except for
 `/var/lib/hip3-feed` (and systemd's managed runtime directory). Do not move
 `HL_JOURNAL_DIR` to another path without adding that path to `ReadWritePaths`
 and updating the ownership setup and this guide.
+
+## Phase 1 acceptance evidence
+
+Perform acceptance against the installed systemd unit, not a parallel
+`cargo run` process. Before starting, create a UTC evidence directory and
+record the release digest, environment variable names/values with
+`CLICKHOUSE_PASSWORD` removed, host identity, selected network, enabled sinks,
+and `date -u +%Y-%m-%dT%H:%M:%SZ`. The ClickHouse host/database, writable
+journal filesystem, authorized public upstream, and systemd privileges are
+required prerequisites. If one is unavailable, mark that evidence class
+`BLOCKED` and retain the reason; a feed-only run is not persistence proof.
+
+Capture startup and soak evidence without modifying the service:
+
+```sh
+EVIDENCE=/var/lib/hip3/acceptance/$(date -u +%Y%m%dT%H%M%SZ)
+sudo install -d -o root -g hip3 -m 0750 "$EVIDENCE"
+sudo systemctl show hip3-feed.service \
+  -p User -p Group -p MainPID -p ExecStart -p ExecMainStatus \
+  -p EnvironmentFiles -p KillSignal -p TimeoutStopUSec \
+  -p StateDirectory -p RuntimeDirectory -p ReadWritePaths \
+  | sudo tee "$EVIDENCE/systemd-before.txt" >/dev/null
+sudo journalctl -u hip3-feed.service -b -o short-iso-precise \
+  | sudo tee "$EVIDENCE/journal-before.log" >/dev/null
+curl --fail --silent --show-error http://127.0.0.1:6003/readyz \
+  | sudo tee "$EVIDENCE/readyz-start.json" >/dev/null
+curl --fail --silent --show-error http://127.0.0.1:6003/metrics \
+  | sudo tee "$EVIDENCE/metrics-start.txt" >/dev/null
+```
+
+Run the natural-expiry gate as an uninterrupted overnight/24-hour soak when
+the upstream WebSocket lifetime is not already known. Set
+`RELIABILITY_REQUIRE_RECONNECT=1` only for the standalone script procedure
+when the installed service is not under test; for systemd, observe the same
+metrics directly. Do not use firewall/proxy rules, `kill`, or restart during
+the natural-expiry run. Record `fault_injection=none`. Pass requires one
+startup, a close/disconnect with bounded retry, both Global and Market replay
+batches covering the complete desired set, `reconnects_total` increasing, and
+a timestamped `subscription_pending=0` sample after replay without a restart.
+Retain `/readyz`, `/metrics`, structured logs, event age, filtered/unknown
+symbol counters, and journal growth at each sample.
+
+After the soak, stop exactly once and retain precise stop evidence:
+
+```sh
+STOP_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'systemctl_stop_utc=%s\n' "$STOP_UTC" | sudo tee "$EVIDENCE/stop.txt"
+sudo systemctl stop hip3-feed.service
+STOP_DONE_UTC=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'systemctl_stop_returned_utc=%s\n' "$STOP_DONE_UTC" | sudo tee -a "$EVIDENCE/stop.txt"
+sudo systemctl show hip3-feed.service \
+  -p ActiveState -p SubState -p Result -p ExecMainStatus -p MainPID \
+  | sudo tee "$EVIDENCE/systemd-after.txt" >/dev/null
+sudo journalctl -u hip3-feed.service -b -o short-iso-precise \
+  | sudo tee "$EVIDENCE/journal-after.log" >/dev/null
+```
+
+The stop passes only when the service exits with status zero before
+`TimeoutStopSec=45s`, and the journal includes the shutdown signal, final
+journal/`ClickHouseStats`, and clean `process_exit`. Timeout, SIGKILL, nonzero
+status, missing final accounting, or missing clean `process_exit` fails the
+deployment gate. Reconcile raw/typed `event_id` sets, intentional raw-only
+symbol events, checkpoints, dead letters, and explicit drops using the queries
+in `FEED_RUNTIME.md`; an unaccounted accepted event fails.
 
 ## Upgrade
 

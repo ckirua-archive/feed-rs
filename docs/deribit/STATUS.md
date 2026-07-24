@@ -42,10 +42,19 @@ Public Deribit BTC non-option market-data feed:
 
 ## Validation baseline
 
-`cargo test --workspace` is the merge gate for every feature PR.
+Local deterministic checks and live upstream proof are separate acceptance
+classes. Local checks do not establish Deribit reachability, current universe
+size, `/readyz`, unknown-symbol behavior, or TCP delivery.
 
 First live validation target (ops):
 
-- Registry size matches live non-option BTC count (~12 USD futures + ~8 USDC futures + 3 spots)
-- `/readyz` ready, `unknown_symbols_total=0`
-- TCP clients receive MessagePack events for `BTC-PERPETUAL` and `BTC_USDC-PERPETUAL`
+- record UTC start/end, binary/config identity, network, and evidence directory;
+- compare accepted live counts (roughly 12 USD futures, 8 USDC futures, and 3
+  BTC spots; about 23 total) with an explicit operator lower/upper bound rather
+  than assuming a fixed count;
+- `/readyz` returns ready and every `/metrics` sample has
+  `deribit_feed_unknown_symbols_total=0` (filtered events are reported
+  separately);
+- a real length-prefixed named MessagePack client receives events for both
+  `BTC-PERPETUAL` and `BTC_USDC-PERPETUAL`;
+- record disabled/unavailable persistence as BLOCKED, never as a live pass.

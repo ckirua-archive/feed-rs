@@ -229,6 +229,31 @@ With `ProtectSystem=strict`, the service filesystem is read-only except for
 `DERIBIT_JOURNAL_DIR` to another path without adding that path to `ReadWritePaths`
 and updating the ownership setup and this guide.
 
+## Phase 1 post-start acceptance
+
+`systemctl start` only proves that systemd spawned the process. After the
+service is active, run the authorized read-only smoke harness from the release
+checkout with `DERIBIT_FEED_PORT=6103` and `DERIBIT_HEALTH_PORT=6104`. It
+captures three public `get_instruments` responses, accepted registry counts,
+timestamped `/readyz`/`/metrics`, and TCP MessagePack events for
+`BTC-PERPETUAL` and `BTC_USDC-PERPETUAL`.
+
+Record separately:
+
+- expected registry lower/upper bounds and observed USD-futures, USDC-futures,
+  BTC-spot, and total counts;
+- `/readyz` HTTP status/body and `deribit_feed_unknown_symbols_total` for every
+  sample (required zero);
+- the two decoded TCP event identities, evidence directory, UTC start/end,
+  binary checksum, and effective environment with secrets redacted;
+- whether journal and ClickHouse are enabled, plus their final shutdown
+  accounting.
+
+Do not paste `/etc/deribit-btc/deribit-feed.env`, passwords, or systemd
+credential contents into the evidence. A missing upstream, unavailable
+credential, or absent ClickHouse server is a concrete BLOCKED result; it is not
+evidence of readiness or persistence.
+
 ## Upgrade
 
 Keep the current binary and journal until the replacement has passed the

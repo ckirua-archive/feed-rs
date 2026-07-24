@@ -7,11 +7,13 @@ TS=$(date -u +%Y%m%dT%H%M%SZ)
 OUT="$LOG_DIR/sample-$TS.txt"
 {
   echo "ts_utc=$TS"
+  echo "ts_iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   echo "ts_local=$(date '+%Y-%m-%d %H:%M:%S %Z')"
   echo "service=$(systemctl is-active deribit-feed || true)"
+  echo "registry_expected_band=${RELIABILITY_REGISTRY_MIN:-5}..${RELIABILITY_REGISTRY_MAX:-128}"
   echo "readyz_http=$(curl -sS -o /tmp/deribit-readyz.json -w '%{http_code}' http://127.0.0.1:6104/readyz || echo 000)"
   echo "readyz_body=$(tr -d '\n' </tmp/deribit-readyz.json 2>/dev/null || true)"
-  curl -sS http://127.0.0.1:6104/metrics | grep -E '^deribit_feed_(ready|unknown_symbols_total|subscription_pending|reconnects_total|journal_queue_drops_total|malformed_payloads_total|normalized_events_total|decoded_events_total|fanout_drops_total|subscription_rejects_total) '
+  curl -sS http://127.0.0.1:6104/metrics | grep -E '^deribit_feed_(ready|metadata_ready|subscriptions_ready|unknown_symbols_total|filtered_events_total|subscription_pending|reconnects_total|journal_queue_drops_total|malformed_payloads_total|normalized_events_total|decoded_events_total|fanout_drops_total|subscription_rejects_total) '
   echo "journal_du=$(du -sh /var/lib/deribit-feed/journal 2>/dev/null | awk '{print $1}')"
   python3 - <<'PY'
 import urllib.request

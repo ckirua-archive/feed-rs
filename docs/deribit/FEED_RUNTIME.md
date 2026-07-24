@@ -243,14 +243,14 @@ explicitly; do not enable live mode for fixture runs:
 ```sh
 export DERIBIT_NETWORK=mainnet
 export DERIBIT_FEED_LIVE=true
-export DERIBIT_INFO_URL=https://api.hyperliquid.xyz/info
-export DERIBIT_FEED_WS_URL=wss://api.hyperliquid.xyz/ws
+export DERIBIT_INFO_URL=https://www.deribit.com/api/v2
+export DERIBIT_FEED_WS_URL=wss://www.deribit.com/ws/api/v2
 export DERIBIT_FEED_HOST=127.0.0.1
 export DERIBIT_FEED_PORT=6103
 export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal
 export CLICKHOUSE_HOST=http://clickhouse.example.internal
 export CLICKHOUSE_PORT=8123
-export CLICKHOUSE_DATABASE=hyperliquid
+export CLICKHOUSE_DATABASE=deribit_btc
 export CLICKHOUSE_USER=default
 export CLICKHOUSE_PASSWORD='...'
 cargo run -p deribit-feed --bin deribit-feed
@@ -406,6 +406,26 @@ The external command above is a live network/endpoint smoke, not a production
 deployment or soak result. Mark staging retention, disk, alert-delivery, and
 duration evidence separately, and leave them unperformed rather than inferring
 them from deterministic tests.
+
+## Phase 1 live evidence boundary
+
+The local deterministic commands above prove only fixture and loopback writer
+behavior. They do not prove Deribit DNS/TLS, current registry size, `/readyz`,
+`unknown_symbols_total`, or TCP delivery. For the live proof, use
+`scripts/deribit/deribit-feed-reliability-smoke.sh`; it saves UTC-timestamped
+raw `get_instruments` responses, accepted registry counts, readiness/metrics
+samples, and named MessagePack events for `BTC-PERPETUAL` and
+`BTC_USDC-PERPETUAL`. A successful process start is not readiness evidence.
+
+Expected inventory is approximate (about 12 USD futures, 8 USDC futures, and
+3 BTC spots). The acceptance record MUST state the operator's expected lower
+and upper bounds separately from the observed counts in `metadata-counts.json`;
+never replace a changed live count with a hard-coded expected value. A live
+run is PASS only when `/readyz` is ready throughout the captured samples,
+`deribit_feed_unknown_symbols_total` is zero, and both target markets have
+decoded TCP MessagePack events. If upstream or credentials for an enabled
+ClickHouse sink are unavailable, mark that evidence BLOCKED rather than
+inferring it from local tests.
 
 ## Runtime safety
 

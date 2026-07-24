@@ -306,6 +306,96 @@ cannot clear a queue-pressure alert. Monitor journal and ClickHouse disks with
 If either sink is intentionally disabled, record that fact; disabled sinks are
 not evidence of persistence durability.
 
+## Phase 1 acceptance execution record
+
+The following is the required live evidence sequence for the remaining public-feed
+acceptance. The operator MUST create one UTC run directory and retain the exact
+binary/configuration identity, UTC timestamps, network, enabled sinks, and
+operator/fault-injection attestation. The smoke script writes
+`${RELIABILITY_LOG_DIR}/<UTC-run-id>/run.env`, `metadata-probe.json`, `feed.log`,
+`stats.tsv`, `metrics.tsv`, and `shutdown.tsv`; copy these files to the immutable
+acceptance store before cleanup. `metrics.tsv` is the timestamped source for
+`subscription_pending`, reconnect count, readiness, filtering, unknown symbols,
+event age, and sink-drop counters. `stats.tsv` retains the historical nine-column
+compatibility shape and MUST NOT be treated as sink-failure proof.
+
+### Natural expiry and acknowledgement recovery
+
+1. Complete the authorization and prerequisite checks above. For natural expiry,
+   run without nftables, firewall, proxy, `kill`, or service restart injection;
+   record `fault_injection=none` in the acceptance record. A controlled egress
+   interruption is a separate reconnect test and cannot be called natural expiry.
+2. Set `RELIABILITY_REQUIRE_RECONNECT=1`, retain the default loopback listeners,
+   enable the journal, and enable ClickHouse only when a real authorized
+   endpoint/database and credentials are available. Use a duration longer than
+   the selected upstream's observed WebSocket lifetime; if that lifetime is not
+   already established, use an overnight/24-hour run rather than claiming a
+   shorter run covers expiry.
+3. Save the script's printed evidence paths and record UTC start/end timestamps.
+   During the run, capture `/metrics` and `/readyz` samples at the configured
+   interval. A pass requires one process `startup` record, a natural
+   `websocket_closed`/`websocket_disconnected` record, bounded retry/backoff,
+   and Global and Market replay batches whose counts cover the original complete
+   desired set.
+4. The reconnect must be acknowledged by metrics: `reconnects_total` increases,
+   `subscription_pending` may rise during replay, then has a timestamped zero
+   sample after that increase and remains zero through the final sample. Any
+   restart, missing replay batch, pending gauge that never settles, or duplicate
+   subscription diagnostic fails this gate. The script's `metrics.tsv` and
+   `feed.log` are the evidence; a healthy `/readyz` before the expiry is not
+   recovery proof.
+
+### Extended soak and clean systemd shutdown
+
+Run the same binary/configuration as a separate uninterrupted staging soak after
+the expiry run. The soak duration MUST be stated (recommended 12–24 hours) and
+MUST include at least three metadata refresh intervals. Record periodic
+`/readyz`, `/metrics`, journal byte/oldest-day, process RSS/CPU, and ClickHouse
+volume samples in the run directory. Pass requires advancing normalized events,
+zero true unknown-symbol/malformed/reject/duplicate/journal-drop indicators,
+zero reconnect-pending at the end, no stale metadata, and no untriaged
+persistence failures. Filtered global-channel events are reported separately
+and do not fail the run.
+
+For a systemd run, do not use the standalone script's process as deployment
+evidence. Capture `systemctl show hip3-feed.service` (including
+`TimeoutStopUSec`, `KillSignal`, `MainPID`, and `ExecMainStatus`), `systemctl
+status`, and `journalctl -u hip3-feed.service -o short-iso-precise` into the
+same UTC evidence directory. Stop exactly once with `sudo systemctl stop
+hip3-feed.service`; record the SIGINT and service-exit timestamps. A pass
+requires `process_exit`, final journal/`ClickHouseStats`, `ExecMainStatus=0`,
+and exit before the 45-second `TimeoutStopSec`. Timeout, SIGKILL, missing final
+accounting, or nonzero status is a failure. If the binary does not emit a
+clean-shutdown `process_exit`, record that as a concrete implementation blocker
+instead of manufacturing a pass.
+
+### Live persistence reconciliation
+
+Record `run_start_utc` and `run_end_utc` as epoch milliseconds. Against the
+authorized ClickHouse database, save table counts and distinct IDs for the
+bounded run window, not only all-time totals. One raw `feed_events` row is
+required per accepted normalized event. Join every typed projection row to its
+raw `event_id`; `Trades` may have multiple typed rows per one raw event.
+`SymbolsSnapshot` and `SymbolsDiff` are intentional raw-only events. For every
+other raw event, the untyped ID set MUST be empty. Save the raw-only query
+result, typed join result, and duplicate-ID report.
+
+Save `journal_checkpoints FINAL` and `journal_dead_letters` rows (stream/day/
+offset/event_id/error/timestamps) for the same run. Every accepted event MUST
+be represented by its expected raw/typed rows, or by a durable checkpoint,
+dead-letter, or explicit queue-drop accounting. Any ID absent from all of those
+sets is an unaccounted event and fails acceptance. A live dead letter has no
+journal cursor; do not invent a checkpoint for it. A nonzero production queue
+drop, failure, or dead letter is a failure unless it is an explicitly injected
+and reconciled test.
+
+The ClickHouse host/database, journal filesystem, credentials, and systemd host
+are explicit prerequisites, not assumptions. If any is unavailable, leave that
+evidence class marked `BLOCKED` with the missing endpoint/permission/credential
+and retain the offline test result separately. Deterministic mock tests prove
+writer accounting only; they do not prove natural expiry, upstream reconnect,
+systemd behavior, ClickHouse engine/TTL, disk pressure, or soak duration.
+
 ## Pass/fail criteria
 
 A baseline run passes only when all of the following hold:

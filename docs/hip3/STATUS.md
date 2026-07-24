@@ -55,6 +55,48 @@ acknowledgement retry fix and confirm that `subscription_pending` returns to
 zero without a service restart. Then retain a longer uninterrupted post-fix
 soak and final clean-shutdown reconciliation.
 
+### Phase 1 acceptance gate (not yet passed)
+
+The remaining work is an evidence exercise, not a claim that the existing
+startup smoke is production proof. Execute the gate in one timestamped
+acceptance directory and retain the binary digest, effective non-secret
+configuration, network, sink enablement, UTC start/end, and operator
+fault-injection attestation:
+
+1. Run the external smoke with `RELIABILITY_REQUIRE_RECONNECT=1` and no
+   firewall, proxy, process kill, or restart. Use an overnight/24-hour duration
+   when the upstream WebSocket expiry interval is not already established.
+   Require one startup, natural close/disconnect, bounded retry, complete Global
+   and Market replay, `reconnects_total` increase, and a later
+   `subscription_pending=0` sample with no restart.
+2. Retain an uninterrupted 12–24 hour post-fix soak with at least three
+   metadata refreshes. Capture timestamped `/readyz`, `/metrics`, structured
+   logs, journal bytes/oldest day, process resource samples, and ClickHouse
+   volume. Filtered global-channel events are expected; true unknown symbols,
+   malformed frames, rejects, stale metadata, drops, and untriaged dead letters
+   fail.
+3. Repeat the soak under the installed systemd unit. Capture
+   `systemctl show/status`, precise `journalctl` output, SIGINT/stop and exit
+   timestamps, final journal/`ClickHouseStats`, and service exit status. The
+   process must exit cleanly before `TimeoutStopSec=45s`; timeout, SIGKILL,
+   nonzero status, missing final accounting, or missing clean `process_exit`
+   fails.
+4. Reconcile the bounded run's raw `feed_events` IDs with every typed
+   projection by exact non-empty `event_id`, explicitly excluding intentional
+   symbol snapshot/diff raw-only events. Save checkpoint and dead-letter rows
+   and explicit drop accounting; every accepted event must be in one expected
+   set and the unaccounted set must be empty.
+
+Concrete prerequisites are an authorized public endpoint with stable DNS/TLS,
+an installed systemd host with `hip3` permissions, writable journal storage,
+and (for persistence proof) an authorized ClickHouse HTTP endpoint/database,
+credentials, schema, and sufficient disk. If any prerequisite is unavailable,
+mark that evidence class `BLOCKED` with the exact missing host/permission/
+credential and do not infer live proof from deterministic tests or disabled
+sinks. The current repository inspection also shows the clean runtime path
+does not emit `process_exit`; until that is corrected outside these documents,
+the clean-shutdown acceptance item is a concrete blocker.
+
 Production alerts must cover readiness loss, nonzero pending subscriptions after
 the reconnect recovery window, unknown symbols, journal queue drops, dead
 letters, persistence failures, journal growth, and stale event age.

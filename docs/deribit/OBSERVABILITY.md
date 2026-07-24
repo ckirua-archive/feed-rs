@@ -97,6 +97,26 @@ durability guarantee. In particular, do not turn an absent or synthesized
 `persistence_failed=0` value in a downstream report into a claim that
 ClickHouse had no failures.
 
+## Phase 1 acceptance evidence
+
+For each live run, preserve a UTC timestamp with the raw `/readyz` JSON and
+`/metrics` values. `/readyz` MUST be HTTP 200 with `"status":"ready"`; every
+sample MUST show `deribit_feed_unknown_symbols_total 0`. Record
+`deribit_feed_filtered_events_total` separately: expected out-of-universe
+filtering is not an unknown-symbol failure. The smoke harness writes these
+records to `readiness.jsonl`.
+
+Registry size is established independently from the startup gate. Compare the
+`metadata_ready.symbols` value in structured stderr with the accepted counts
+from the three captured `public/get_instruments?expired=false` responses.
+Record expected lower/upper bounds and observed `btc-futures`, `usdc-futures`,
+`btc-spots`, and total counts; a mismatch or out-of-band count is a FAIL.
+
+TCP proof requires a real length-prefixed named MessagePack client. A TCP
+connect or `/readyz` success alone is insufficient: the evidence must contain
+decoded events whose market identities are exactly `BTC-PERPETUAL` and
+`BTC_USDC-PERPETUAL`. Keep that evidence separate from local fixture tests.
+
 ### Alert and pressure policy
 
 The following are production defaults unless a deployment records a stricter

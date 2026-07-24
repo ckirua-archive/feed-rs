@@ -1,4 +1,4 @@
-# HIP-3 feed reliability validation
+# Deribit feed reliability validation
 
 This runbook covers the external, read-only smoke test for `deribit-feed`. It validates
 public market-data discovery, live WebSocket operation, reconnect behavior, and
@@ -7,28 +7,28 @@ with OMS credentials or private keys.
 
 ## What the harness does
 
-[`scripts/deribit-feed-reliability-smoke.sh`](../scripts/deribit-feed-reliability-smoke.sh)
+[`scripts/deribit/deribit-feed-reliability-smoke.sh`](../../scripts/deribit/deribit-feed-reliability-smoke.sh)
 performs these checks:
 
-- requires an explicit `RELIABILITY_AUTHORIZED=YES` opt-in and verifies that the
-  metadata endpoint is reachable with the public `perpDexs` query;
-- starts `cargo run -p deribit-feed --bin deribit-feed`, or a configured executable,
-  with `DERIBIT_FEED_LIVE=true` and a loopback TCP listener;
-- waits for a non-empty metadata discovery, a non-empty complete desired
-  subscription set, and the TCP listener;
+- requires an explicit `RELIABILITY_AUTHORIZED=YES` opt-in and performs three
+  public `public/get_instruments` requests (`BTC/future`, `USDC/future`, and
+  `BTC/spot`) with `expired=false`;
+- saves timestamped public metadata and computes the same supported non-option
+  registry universe as the feed;
+- starts the feed with `DERIBIT_FEED_LIVE=true`, loopback listeners `6103` and
+  `6104`, and no order/private-key configuration;
+- polls `/readyz` and `/metrics`, requiring ready status and
+  `deribit_feed_unknown_symbols_total=0`;
+- connects to the TCP endpoint using length-prefixed named MessagePack,
+  subscribes only to `BTC-PERPETUAL` and `BTC_USDC-PERPETUAL`, and records an
+  event for each market;
+- retains `feed.log`, `stats.tsv`, `readiness.jsonl`, `metadata-counts.json`,
+  the three raw metadata responses, and `tcp-events.jsonl` under one UTC run
+  directory.
 
-- polls the read-only HTTP observability endpoints and records the historical
-  `stats.tsv` symbol, event, decode, fanout, and persistence counters without
-  creating a feed subscription;
-- counts subscription reject/failure, filtered-event, true unknown-symbol,
-  duplicate-subscription, stale-metadata, reconnect, journal, and ClickHouse
-  failure indicators in the captured stderr log;
-- verifies that the first Global and Market initial batches add up to the
-  complete desired subscription count. If a reconnect occurs, it verifies that
-  each post-reconnect batch is at least as large as the original desired set;
-- stops the process group with SIGINT first and requires the feed to complete its
-  bounded journal/ClickHouse drain before `TimeoutStopSec=45s`; it retains all
-  shutdown and reconciliation evidence under the run directory.
+The TCP port is a request/event API: the evidence client sends only two
+read-only `subscribe` requests and never sends an order or private request.
+
 
 Startup readiness accepts both the legacy human-readable stderr markers and the
 feed's structured JSON records: `discovered N active/known symbols` or an
@@ -39,10 +39,10 @@ readiness; these alternatives do not make any readiness condition optional. The
 harness also requires both the Global and Market initial subscription batch
 markers and a successful `/readyz` response before polling.
 
-The feed's public TCP port is an event stream, not a control/query API: clients
-must not send MessagePack requests there. The harness polls the loopback HTTP
-observability listener (`DERIBIT_HEALTH_HOST`/`DERIBIT_HEALTH_PORT`) with `/metrics` and
-`/readyz`. Prometheus counters are mapped into the historical nine-column
+The TCP endpoint is a length-prefixed named MessagePack request/event API. The
+harness uses it only for the two read-only market subscriptions above. It
+polls the loopback HTTP observability listener
+(`DERIBIT_HEALTH_HOST`/`DERIBIT_HEALTH_PORT`) with `/metrics` and `/readyz`.
 `stats.tsv` shape: normalized events, fanout drops, malformed payloads, journal
 writes, and journal queue drops remain directly observable. The current
 `/metrics` surface also exposes `deribit_feed_filtered_events_total` for expected
@@ -108,8 +108,8 @@ defaults, and do not place a password or token in the command line:
 ```sh
 export RELIABILITY_AUTHORIZED=YES
 export DERIBIT_NETWORK=mainnet                 # or testnet
-export DERIBIT_INFO_URL=https://api.hyperliquid.xyz/info
-export DERIBIT_FEED_WS_URL=wss://api.hyperliquid.xyz/ws
+export DERIBIT_INFO_URL=https://www.deribit.com/api/v2
+export DERIBIT_FEED_WS_URL=wss://www.deribit.com/ws/api/v2
 export DERIBIT_FEED_PORT=6103
 export DERIBIT_HEALTH_HOST=127.0.0.1
 export DERIBIT_HEALTH_PORT=6104
@@ -117,7 +117,7 @@ export DERIBIT_META_REFRESH_SECS=60
 export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal   # recommended
 # Optional, only when a real ClickHouse sink is explicitly in scope:
 # export CLICKHOUSE_HOST=https://clickhouse.example.internal
-# export CLICKHOUSE_DATABASE=hyperliquid
+# export CLICKHOUSE_DATABASE=deribit_btc
 ```
 
 Before starting, verify that the selected account/network is authorized for this
@@ -181,7 +181,7 @@ Deribit address and create a temporary table containing only TCP/443 traffic
 to those addresses:
 
 ```sh
-getent ahostsv4 api.hyperliquid.xyz | awk '{print $1}' | sort -u
+getent ahostsv4 www.deribit.com | awk '{print $1}' | sort -u
 # Substitute the observed addresses; review the rule before applying it.
 sudo nft add table inet deribit_feed_smoke
 sudo nft 'add set inet deribit_feed_smoke hl_ip { type ipv4_addr; elements = { 1.2.3.4, 5.6.7.8 } }'
@@ -334,3 +334,61 @@ then complete desired-set replay on every affected slot. A missing reconnect whe
 never converges fails. Any failed preflight, early process exit, non-zero failure
 counter, stale metadata refresh, unaccounted persistence event, or unsafe
 credential/order configuration is a fail requiring investigation.
+
+## Phase 1 live acceptance: registry, readiness, and TCP events
+
+This is the external proof boundary. It is not a local test and it is not a
+production soak. Run only from an authorized host with outbound access to the
+selected Deribit network. Do not export OMS variables, private keys, or
+credentials. The feed has no trading credentials; if ClickHouse is enabled,
+inject its password through the root-owned deployment environment or a systemd
+credential, never the command line.
+
+The checked-in expected inventory is a review band, not a promise that Deribit
+will return a fixed count: roughly 12 USD futures, 8 USDC futures, and 3 BTC
+spots (about 23 registry symbols). The harness defaults to a complete registry
+band of 5–128 symbols (`RELIABILITY_REGISTRY_MIN/MAX`); operators MUST tighten
+or widen that band in the run record when the current public inventory warrants
+it. `metadata-counts.json` records observed accepted counts for
+`btc-futures`, `usdc-futures`, and `btc-spots`; a count outside the recorded
+band is a FAIL requiring review, not an automatic universe update.
+
+Run a timestamped baseline:
+
+```sh
+export RELIABILITY_AUTHORIZED=YES
+export DERIBIT_NETWORK=mainnet                 # or testnet
+export DERIBIT_INFO_URL=https://www.deribit.com/api/v2
+export DERIBIT_FEED_WS_URL=wss://www.deribit.com/ws/api/v2
+export DERIBIT_FEED_HOST=127.0.0.1
+export DERIBIT_FEED_PORT=6103
+export DERIBIT_HEALTH_HOST=127.0.0.1
+export DERIBIT_HEALTH_PORT=6104
+export DERIBIT_JOURNAL_DIR=/var/lib/deribit-feed/journal   # optional
+export RELIABILITY_DURATION_SECS=120
+export DERIBIT_META_REFRESH_SECS=10
+export RELIABILITY_STATS_INTERVAL_SECS=10
+./scripts/deribit/deribit-feed-reliability-smoke.sh
+```
+
+The command prints one UTC evidence directory. Record its absolute path,
+binary checksum/version, network, endpoint URLs (without credentials), UTC
+start/end, and whether journal/ClickHouse sinks were enabled. PASS requires:
+
+1. `metadata-counts.json` is valid and its observed accepted registry count is
+   within the explicitly recorded band; `metadata_ready.symbols` in `feed.log`
+   exactly matches that observed count.
+2. Every recorded `/readyz` response in `readiness.jsonl` is `ready`, and every
+   sample records `unknown_symbols_total=0`. A non-zero
+   `filtered_events_total` is reported separately and is not a failure.
+3. `tcp-events.jsonl` contains a successful length-prefixed MessagePack event
+   for both `BTC-PERPETUAL` and `BTC_USDC-PERPETUAL`. Missing either market,
+   a malformed response, or a protocol error is a FAIL.
+4. The existing subscription/reconnect, malformed-payload, duplicate, drop, and
+   shutdown checks pass. The final log includes SIGINT, sink accounting, and
+   `process_exit` before `TimeoutStopSec=45s` when persistence is enabled.
+
+If metadata preflight, upstream DNS/TLS, authorization, the feed binary, or
+ClickHouse is unavailable, preserve the timestamped partial evidence and mark
+the corresponding live proof BLOCKED. Do not convert local fixture results or a
+successful systemd start into live upstream evidence.
