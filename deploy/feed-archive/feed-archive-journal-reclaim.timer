@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule closed feed journal archive reclaim
+
+[Timer]
+Unit=feed-archive-journal-reclaim.service
+OnCalendar=*-*-* *:15/30:00
+Persistent=true
+RandomizedDelaySec=3m
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

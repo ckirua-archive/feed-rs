@@ -1,0 +1,38 @@
+[Unit]
+Description=Archive venue journals to local Parquet
+Documentation=file:///opt/feed-rs/docs/ARCHIVE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=feed-archive
+Group=feed-archive
+WorkingDirectory=/opt/feed-rs
+UMask=0027
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# Take the shared maintenance lock so venue archival never races sync/retain/
+# journal reclaim. Live journals stay read-only for this account.
+ExecStart=/usr/bin/flock --exclusive --timeout 120 /run/feed-archive/maintenance.lock /bin/sh -ec '\
+  /opt/feed-rs/bin/feed-archive hip3 --journal /var/lib/hip3-feed/journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-hip3-run.prom && \
+  /opt/feed-rs/bin/feed-archive deribit --journal /var/lib/deribit-feed/journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-deribit-run.prom && \
+  /opt/feed-rs/bin/feed-archive kraken --journal /var/lib/kraken-feed/journal/events.journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-kraken-run.prom && \
+  /opt/feed-rs/bin/feed-archive okx --journal /var/lib/okx-feed/journal/events.jsonl --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-okx-run.prom && \
+  /opt/feed-rs/bin/feed-archive binance --journal /var/lib/binance-feed/journal/events.journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-binance-run.prom && \
+  /opt/feed-rs/bin/feed-archive bybit --journal /var/lib/bybit-feed/journal/events.journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-bybit-run.prom && \
+  /opt/feed-rs/bin/feed-archive lighter --journal /var/lib/lighter-feed/journal/events.journal --archive /var/lib/feed-archive/archive --cursor-dir /var/lib/feed-archive/cursors --metrics-file /var/lib/feed-archive/feed-parquet-lighter-run.prom'
+TimeoutStartSec=2h
+
+RuntimeDirectory=feed-archive
+RuntimeDirectoryMode=0750
+ReadWritePaths=/var/lib/feed-archive /run/feed-archive
+ReadOnlyPaths=/var/lib/hip3-feed/journal /var/lib/deribit-feed/journal /var/lib/kraken-feed/journal /var/lib/okx-feed/journal /var/lib/binance-feed/journal /var/lib/bybit-feed/journal /var/lib/lighter-feed/journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

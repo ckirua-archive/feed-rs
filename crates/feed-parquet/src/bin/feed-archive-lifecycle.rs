@@ -1,7 +1,8 @@
 use feed_parquet::{
-    render_capacity_prometheus, retain_verified_parts, snapshot_metrics, sync_inventory_to_s3,
-    write_prometheus_atomic, InventoryStore, MetricsConfig, RetentionConfig, S3TargetConfig,
-    S3UploadConfig, MAX_SINGLE_PUT_BYTES,
+    reclaim_closed_journals, render_capacity_prometheus, retain_verified_parts, snapshot_metrics,
+    sync_inventory_to_s3, write_prometheus_atomic, InventoryStore, JournalReclaimConfig,
+    MetricsConfig, RetentionConfig, S3TargetConfig, S3UploadConfig, JOURNAL_ROTATE_LOCK_PATH,
+    MAX_SINGLE_PUT_BYTES,
 };
 use std::collections::BTreeSet;
 use std::env;
@@ -16,6 +17,7 @@ const USAGE: &str = "Usage:
   feed-archive-lifecycle sync-s3 --archive PATH --endpoint HTTPS_URL --region REGION --bucket BUCKET [--prefix PREFIX] [--path-style true|false] [--expected-target-id ID] [--max-object-bytes N] [--max-objects N] [--max-bytes N]
   feed-archive-lifecycle target-id --endpoint HTTPS_URL --region REGION --bucket BUCKET [--prefix PREFIX] [--path-style true|false]
   feed-archive-lifecycle retain --archive PATH --cursor-dir PATH --target-id ID --grace-days N --start-free-bytes N --target-free-bytes N --max-delete-bytes N --max-delete-files N [--dry-run]
+  feed-archive-lifecycle retain-journals --archive PATH --cursor-dir PATH --target-id ID --venue-root PATH [--venue-root PATH ...] --min-age-days N --max-delete-bytes N --max-delete-trees N [--rotate-lock PATH] [--dry-run]
   feed-archive-lifecycle metrics --archive PATH --output PATH [--target-id ID ...] [--history-days N] [--reserve-ratio FLOAT]
 
 Options:
@@ -36,6 +38,10 @@ Options:
   --target-free-bytes N      Stop retention at this available capacity
   --max-delete-bytes N       Maximum bytes deleted per run
   --max-delete-files N       Maximum files deleted per run
+  --venue-root PATH          Venue state root containing journal-archive-* trees
+  --min-age-days N           Minimum age of closed journal trees before reclaim
+  --max-delete-trees N       Maximum closed journal trees deleted per run
+  --rotate-lock PATH         Exclusive rotate/reclaim lock path
   --dry-run                  Report eligible retention without deleting
   --output PATH              Prometheus textfile to replace atomically
   --history-days N           UTC dates retained in metrics [default: 31]
@@ -61,6 +67,18 @@ struct RetainOptions {
     dry_run: bool,
 }
 
+struct RetainJournalsOptions {
+    archive: PathBuf,
+    cursor_dir: PathBuf,
+    target_id: String,
+    venue_roots: Vec<PathBuf>,
+    min_age_ms: u64,
+    max_delete_bytes: u64,
+    max_delete_trees: u64,
+    rotate_lock_path: PathBuf,
+    dry_run: bool,
+}
+
 struct MetricsOptions {
     archive: PathBuf,
     output: PathBuf,
@@ -71,6 +89,7 @@ enum Command {
     Sync(SyncOptions),
     TargetId(String),
     Retain(RetainOptions),
+    RetainJournals(RetainJournalsOptions),
     Metrics(MetricsOptions),
 }
 
@@ -132,6 +151,8 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Parsed, String> {
             parse_target_id(&args[1..]).map(|value| Parsed::Run(Command::TargetId(value)))
         }
         "retain" => parse_retain(&args[1..]).map(|value| Parsed::Run(Command::Retain(value))),
+        "retain-journals" => parse_retain_journals(&args[1..])
+            .map(|value| Parsed::Run(Command::RetainJournals(value))),
         "metrics" => parse_metrics(&args[1..]).map(|value| Parsed::Run(Command::Metrics(value))),
         _ => unreachable!(),
     }
@@ -143,9 +164,9 @@ fn is_help(value: &str) -> bool {
 
 fn parse_command_name(value: &str) -> Result<&str, String> {
     match value {
-        "sync-s3" | "target-id" | "retain" | "metrics" => Ok(value),
+        "sync-s3" | "target-id" | "retain" | "retain-journals" | "metrics" => Ok(value),
         _ => Err(format!(
-            "unknown command `{value}`; expected sync-s3, target-id, retain, or metrics"
+            "unknown command `{value}`; expected sync-s3, target-id, retain, retain-journals, or metrics"
         )),
     }
 }
@@ -373,6 +394,96 @@ fn parse_retain(args: &[String]) -> Result<RetainOptions, String> {
     })
 }
 
+fn parse_retain_journals(args: &[String]) -> Result<RetainJournalsOptions, String> {
+    let mut archive = None;
+    let mut cursor_dir = None;
+    let mut target_id = None;
+    let mut venue_roots = Vec::new();
+    let mut unique_roots = BTreeSet::new();
+    let mut min_age_days = None;
+    let mut max_delete_bytes = None;
+    let mut max_delete_trees = None;
+    let mut rotate_lock_path = None;
+    let mut dry_run = false;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = &args[index];
+        if flag == "--dry-run" {
+            if dry_run {
+                return Err("duplicate argument `--dry-run`".to_owned());
+            }
+            dry_run = true;
+            index += 1;
+            continue;
+        }
+        let duplicate = match flag.as_str() {
+            "--archive" => archive.is_some(),
+            "--cursor-dir" => cursor_dir.is_some(),
+            "--target-id" => target_id.is_some(),
+            "--venue-root" => false,
+            "--min-age-days" => min_age_days.is_some(),
+            "--max-delete-bytes" => max_delete_bytes.is_some(),
+            "--max-delete-trees" => max_delete_trees.is_some(),
+            "--rotate-lock" => rotate_lock_path.is_some(),
+            _ => return Err(format!("unknown argument `{flag}` for `retain-journals`")),
+        };
+        if duplicate {
+            return Err(format!("duplicate argument `{flag}`"));
+        }
+        let value = option_value(args, index, flag)?;
+        match flag.as_str() {
+            "--archive" => archive = Some(parse_path(flag, value)?),
+            "--cursor-dir" => cursor_dir = Some(parse_path(flag, value)?),
+            "--target-id" => target_id = Some(parse_text(flag, value, false)?),
+            "--venue-root" => {
+                let path = parse_path(flag, value)?;
+                if !unique_roots.insert(path.clone()) {
+                    return Err("duplicate value for `--venue-root`".to_owned());
+                }
+                venue_roots.push(path);
+            }
+            "--min-age-days" => {
+                // Zero is allowed: operators may reclaim immediately after a verified rotate.
+                let parsed = value.parse::<u64>().map_err(|_| {
+                    format!("invalid value for `{flag}`; expected a non-negative integer")
+                })?;
+                min_age_days = Some(
+                    parsed
+                        .checked_mul(MILLIS_PER_DAY)
+                        .ok_or_else(|| format!("value for `{flag}` overflows milliseconds"))?,
+                );
+            }
+            "--max-delete-bytes" => max_delete_bytes = Some(parse_positive_u64(flag, value)?),
+            "--max-delete-trees" => max_delete_trees = Some(parse_positive_u64(flag, value)?),
+            "--rotate-lock" => rotate_lock_path = Some(parse_path(flag, value)?),
+            _ => unreachable!(),
+        }
+        index += 2;
+    }
+
+    let archive = required(archive, "--archive")?;
+    let cursor_dir = required(cursor_dir, "--cursor-dir")?;
+    let target_id = required(target_id, "--target-id")?;
+    if venue_roots.is_empty() {
+        return Err("missing required argument `--venue-root`".to_owned());
+    }
+    let min_age_ms = required(min_age_days, "--min-age-days")?;
+    let max_delete_bytes = required(max_delete_bytes, "--max-delete-bytes")?;
+    let max_delete_trees = required(max_delete_trees, "--max-delete-trees")?;
+    Ok(RetainJournalsOptions {
+        archive,
+        cursor_dir,
+        target_id,
+        venue_roots,
+        min_age_ms,
+        max_delete_bytes,
+        max_delete_trees,
+        rotate_lock_path: rotate_lock_path
+            .unwrap_or_else(|| PathBuf::from(JOURNAL_ROTATE_LOCK_PATH)),
+        dry_run,
+    })
+}
+
 fn parse_metrics(args: &[String]) -> Result<MetricsOptions, String> {
     let mut archive = None;
     let mut output = None;
@@ -571,6 +682,41 @@ async fn run(command: Command) -> Result<String, String> {
                 report.skipped_conflict,
                 report.skipped_local_mismatch,
                 report.stopped_at_target,
+                report.stopped_at_limit
+            ))
+        }
+        Command::RetainJournals(options) => {
+            validate_existing_directory("archive", &options.archive)?;
+            validate_existing_directory("cursor directory", &options.cursor_dir)?;
+            for root in &options.venue_roots {
+                validate_existing_directory("venue root", root)?;
+            }
+            let config = JournalReclaimConfig {
+                archive_root: options.archive,
+                cursor_directory: options.cursor_dir,
+                target_id: options.target_id,
+                venue_roots: options.venue_roots,
+                min_age_ms: options.min_age_ms,
+                max_delete_bytes: options.max_delete_bytes,
+                max_delete_trees: options.max_delete_trees,
+                dry_run: options.dry_run,
+                now_ms: system_now_ms()?,
+                rotate_lock_path: options.rotate_lock_path,
+            };
+            let report = reclaim_closed_journals(&config).map_err(|error| error.to_string())?;
+            Ok(format!(
+                "operation=retain-journals dry_run={} examined_trees={} eligible_trees={} deleted_trees={} deleted_bytes={} would_delete_trees={} would_delete_bytes={} skipped_age={} skipped_cursor={} skipped_inventory={} skipped_unsafe={} stopped_at_limit={}",
+                config.dry_run,
+                report.examined_trees,
+                report.eligible_trees,
+                report.deleted_trees,
+                report.deleted_bytes,
+                report.would_delete_trees,
+                report.would_delete_bytes,
+                report.skipped_age,
+                report.skipped_cursor,
+                report.skipped_inventory,
+                report.skipped_unsafe,
                 report.stopped_at_limit
             ))
         }
