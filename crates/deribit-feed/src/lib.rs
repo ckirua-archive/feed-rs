@@ -17,6 +17,8 @@ pub mod metrics;
 pub mod ingest;
 pub mod orchestrator;
 pub mod server;
+pub mod catchup;
+pub mod journal_rotate;
 
 pub use error::MetadataError;
 pub use metadata::{
@@ -43,3 +45,12 @@ pub use metrics::*;
 pub use ingest::*;
 pub use orchestrator::*;
 pub use server::*;
+pub use catchup::{
+    catchup_ready_reason, live_pipeline_ready, CatchupConfig, CatchupStatus,
+};
+pub use journal_rotate::{
+    journal_cursor_far_behind, journal_dir_bytes, load_stream_checkpoints,
+    reset_journal_checkpoints, rotate_journal_and_reset_checkpoints, rotate_journal_dir,
+    should_auto_rotate, JournalRotateError, RotateOutcome, DEFAULT_FAR_BEHIND_BYTES,
+    DEFAULT_ROTATE_THRESHOLD_BYTES,
+};

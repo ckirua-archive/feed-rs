@@ -47,6 +47,13 @@ The following acceptance evidence is currently observed:
 - Clean restart persistence result: `written=19,511,389`, `failed=0`,
   `dropped=0`.
 
+**2026-08-06 catchup-nonblocking (Lane A).** Startup no longer awaits full
+ClickHouse journal replay before opening WS + journal. Catchup runs in the
+background; `/readyz` ignores backlog drain unless
+`HL_CLICKHOUSE_CATCHUP_BLOCKS_READY=true`. Oversized live journals with a far
+behind CH cursor auto-rotate to `journal-archive-YYYYMMDD/` (also via
+`hip3-journal-rotate`). Deribit mirrors the same gate.
+
 ### Remaining public-data validation
 
 The implementation is deployed and operationally healthy. The remaining
