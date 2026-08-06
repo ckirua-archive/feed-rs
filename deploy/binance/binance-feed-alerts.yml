@@ -1,80 +1,78 @@
 # Prometheus alert rules for binance-feed.
 # The live service remains loopback-only; these rules do not add credentials or
 # change the BINANCE_FEED_LIVE safety gate.
+
 groups:
   - name: binance-feed
     interval: 30s
     rules:
-      # Emitted by binance-feed /metrics. A zero is a fail-closed readiness loss.
-      - alert: BinanceFeedReadinessLost
+      - alert: BinanceFeedNotReady
         expr: binance_feed_ready == 0
         for: 5m
         labels:
-          severity: critical
+          severity: page
           service: binance-feed
         annotations:
-          summary: Binance feed is not ready
-          description: The futures-first feed has failed its readiness gate for more than five minutes.
-          runbook: Check /readyz and journalctl -u binance-feed; do not enable credentials or trading as remediation.
+          summary: "binance-feed readiness is down"
+          description: "binance_feed_ready has been 0 for more than 5 minutes. Inspect /readyz on 127.0.0.1:6404."
+          runbook: "Check /readyz and journalctl -u binance-feed; do not enable credentials or trading as remediation."
 
-      # Prometheus emits `up` for every configured scrape target. This catches
-      # a stopped process, which otherwise has no binance_feed_ready sample.
       - alert: BinanceFeedMetricsUnavailable
         expr: up{job="binance-feed"} == 0
         for: 5m
         labels:
-          severity: critical
+          severity: page
           service: binance-feed
         annotations:
-          summary: Binance feed metrics endpoint is unavailable
-          description: Prometheus cannot scrape the loopback health and metrics listener.
+          summary: "binance-feed metrics endpoint is unavailable"
+          description: "Prometheus cannot scrape the loopback health/metrics listener on 127.0.0.1:6404."
 
-      # Emitted by binance-feed /metrics.
-      - alert: BinanceFeedUnknownSymbols
+      - alert: BinanceFeedUnitFailed
+        expr: node_systemd_unit_state{name="binance-feed.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: page
+          service: binance-feed
+        annotations:
+          summary: "binance-feed systemd unit is failed"
+          description: "node_exporter reports binance-feed.service in state=failed."
+
+      - alert: BinanceFeedJournalWritesFlat
+        expr: binance_feed_ready == 1 and increase(binance_feed_journal_writes_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: page
+          service: binance-feed
+        annotations:
+          summary: "binance-feed journal writes are flat while ready"
+          description: "Ready feed has recorded no journal_writes_total increase for 10 minutes."
+
+      - alert: BinanceFeedPersistenceErrors
+        expr: increase(binance_feed_persistence_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: binance-feed
+        annotations:
+          summary: "binance-feed persistence errors rising"
+          description: "persistence_errors_total increased in the last 10 minutes."
+
+      - alert: BinanceFeedClickHouseRetries
+        expr: increase(binance_feed_clickhouse_retries_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: binance-feed
+        annotations:
+          summary: "binance-feed ClickHouse retries rising"
+          description: "clickhouse_retries_total increased; inspect projector/CH connectivity."
+
+      - alert: BinanceFeedUnknownEvents
         expr: increase(binance_feed_unknown_events_total[10m]) > 0
         for: 5m
         labels:
           severity: warning
           service: binance-feed
         annotations:
-          summary: Binance feed received unknown symbols
-          description: Unknown-symbol events were observed during the last ten minutes; inspect metadata and symbol normalization.
-
-      # FUTURE METRIC: binance_feed_reconnects_total is not emitted by the
-      # current health listener. Keep this rule disabled until that counter is
-      # exported by the websocket runtime.
-      - alert: BinanceFeedReconnectSpike
-        expr: increase(binance_feed_reconnects_total[10m]) > 5
-        for: 5m
-        labels:
-          severity: warning
-          service: binance-feed
-        annotations:
-          summary: Binance feed websocket reconnect spike
-          description: More than five websocket reconnects occurred in ten minutes.
-
-      # FUTURE METRIC: binance_feed_symbols is the admitted symbol count. It
-      # must be exported alongside the configured hard-cap metric before
-      # enabling this alert in production.
-      - alert: BinanceFeedSymbolCapViolation
-        expr: binance_feed_symbols > 50
-        for: 5m
-        labels:
-          severity: critical
-          service: binance-feed
-        annotations:
-          summary: Binance feed symbol hard cap violated
-          description: The admitted symbol count is above the configured launch cap of 50.
-
-      # FUTURE METRIC: binance_feed_persistence_failures_total must be emitted
-      # by the journal/ClickHouse persistence path. ClickHouse is default-off in
-      # the example environment, so this alert is inert until that path exists.
-      - alert: BinanceFeedPersistenceFailures
-        expr: increase(binance_feed_persistence_failures_total[10m]) > 0
-        for: 5m
-        labels:
-          severity: critical
-          service: binance-feed
-        annotations:
-          summary: Binance feed persistence failures detected
-          description: Journal or optional ClickHouse persistence has reported a failure during the last ten minutes.
+          summary: "binance-feed unknown events increased"
+          description: "Unknown-symbol events were observed during the last ten minutes; inspect metadata and symbol normalization."

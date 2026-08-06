@@ -1,0 +1,15 @@
+# Scrape fragment for okx-feed health/metrics on this host.
+# Merge into prometheus.yml scrape_configs (see deploy/prometheus/).
+#
+# Target: loopback health listener (OKX_HEALTH_PORT=6304).
+
+- job_name: okx-feed
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  metrics_path: /metrics
+  static_configs:
+    - targets: ['127.0.0.1:6304']
+      labels:
+        service: okx-feed
+        venue: okx
+        market_data: public

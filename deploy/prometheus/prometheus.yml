@@ -1,0 +1,127 @@
+# Host Prometheus recipe for feed-rs (all seven feeds + archive).
+#
+# Install as /etc/prometheus/prometheus.yml (see README.md / install.sh).
+# Does not embed credentials. Feed scrapes are loopback-only.
+#
+# Prerequisites:
+# - alert rule files copied beside this config (same directory)
+# - node_exporter scraping systemd + filesystem; textfile dir /var/lib/feed-archive
+#   (deploy/feed-archive/node-exporter-textfile.conf)
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    monitor: feed-rs
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ['localhost:9093']
+
+rule_files:
+  - "alerts-deribit-feed.yml"
+  - "hip3-feed-alerts.yml"
+  - "kraken-feed-alerts.yml"
+  - "okx-feed-alerts.yml"
+  - "binance-feed-alerts.yml"
+  - "bybit-feed-alerts.yml"
+  - "lighter-feed-alerts.yml"
+  - "archive-alerts.yml"
+
+scrape_configs:
+  - job_name: prometheus
+    scrape_interval: 5s
+    scrape_timeout: 5s
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: node
+    static_configs:
+      - targets: ['localhost:9100']
+
+  - job_name: clickhouse
+    static_configs:
+      - targets: ['localhost:9363']
+
+  - job_name: questdb
+    static_configs:
+      - targets: ['localhost:9003']
+
+  - job_name: hip3-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6003']
+        labels:
+          service: hip3-feed
+          venue: hip3
+          market_data: public
+
+  - job_name: deribit-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6104']
+        labels:
+          service: deribit-feed
+          venue: deribit
+          feed: deribit-btc
+          market_data: public
+
+  - job_name: kraken-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6204']
+        labels:
+          service: kraken-feed
+          venue: kraken_eu
+          market_data: public
+
+  - job_name: okx-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6304']
+        labels:
+          service: okx-feed
+          venue: okx
+          market_data: public
+
+  - job_name: binance-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6404']
+        labels:
+          service: binance-feed
+          venue: binance
+          market_data: public
+
+  - job_name: bybit-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6504']
+        labels:
+          service: bybit-feed
+          venue: bybit
+          market_data: public
+
+  - job_name: lighter-feed
+    scrape_interval: 15s
+    scrape_timeout: 10s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['127.0.0.1:6604']
+        labels:
+          service: lighter-feed
+          venue: lighter
+          market_data: public
