@@ -23,8 +23,7 @@ UMask=0027
 ExecStart=/usr/bin/flock --exclusive --nonblock /run/feed-archive/maintenance.lock /bin/sh -ec 'set -eu; roots=""; for root in $${JOURNAL_VENUE_ROOTS}; do roots="$${roots} --venue-root $${root}"; done; /opt/feed-rs/bin/feed-archive-lifecycle retain-journals --archive "$${ARCHIVE_PATH}" --cursor-dir "$${ARCHIVE_CURSOR_DIR}" --target-id "$${ARCHIVE_TARGET_ID}" $${roots} --min-age-days "$${JOURNAL_RECLAIM_MIN_AGE_DAYS}" --max-delete-bytes "$${JOURNAL_RECLAIM_MAX_DELETE_BYTES}" --max-delete-trees "$${JOURNAL_RECLAIM_MAX_DELETE_TREES}" --rotate-lock "$${JOURNAL_ROTATE_LOCK}"'
 TimeoutStartSec=30m
 
-ReadWritePaths=/var/lib/binance-feed /var/lib/bybit-feed /var/lib/deribit-feed /var/lib/hip3-feed /var/lib/kraken-feed /var/lib/lighter-feed /var/lib/okx-feed /run/feed-archive
-ReadOnlyPaths=/var/lib/feed-archive
+ReadWritePaths=/var/lib/binance-feed /var/lib/bybit-feed /var/lib/deribit-feed /var/lib/hip3-feed /var/lib/kraken-feed /var/lib/lighter-feed /var/lib/okx-feed /var/lib/feed-archive /run/feed-archive
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
