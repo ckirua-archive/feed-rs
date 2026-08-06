@@ -1,3 +1,8 @@
+# Feed-archive + host disk / timer alerts.
+# Metrics come from node_exporter textfile collector under /var/lib/feed-archive
+# (see node-exporter-textfile.conf) plus systemd and filesystem collectors.
+# Install to /etc/prometheus/ and list in rule_files (see deploy/prometheus/).
+
 groups:
   - name: feed-archive
     interval: 1m
@@ -32,6 +37,36 @@ groups:
           summary: Feed archive disk usage is at least 90%
           description: Local archive capacity is nearly exhausted; preserve inventory and investigate failed upload or retention runs.
 
+      - alert: FeedArchiveRootFilesystemAbove70Percent
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}) * 100 >= 70
+        for: 15m
+        labels:
+          severity: warning
+          service: feed-archive
+        annotations:
+          summary: Root filesystem usage is at least 70%
+          description: Host root disk has remained at least 70% used for 15 minutes (node_exporter filesystem collector).
+
+      - alert: FeedArchiveRootFilesystemAbove80Percent
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}) * 100 >= 80
+        for: 10m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Root filesystem usage is at least 80%
+          description: Host root disk has remained at least 80% used for 10 minutes.
+
+      - alert: FeedArchiveRootFilesystemAbove90Percent
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/",fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{mountpoint="/",fstype!~"tmpfs|overlay"}) * 100 >= 90
+        for: 5m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Root filesystem usage is at least 90%
+          description: Host root disk is nearly exhausted.
+
       - alert: FeedArchiveEstimatedDaysRemainingLow
         expr: feed_parquet_estimated_days_remaining >= 0 and feed_parquet_estimated_days_remaining < 14
         for: 30m
@@ -52,7 +87,7 @@ groups:
           summary: Pending feed archive upload bytes are growing
           description: Total pending verified-upload work has grown over the last hour; inspect the maintenance service and S3 destination.
 
-      # Durable remote conflicts are included in the inventory invalid-state count.
+      # Durable remote S3 conflicts are included in the inventory invalid-state count.
       - alert: FeedArchiveInventoryConflicts
         expr: feed_parquet_inventory_invalid_state_count > 0
         for: 5m
@@ -60,18 +95,69 @@ groups:
           severity: critical
           service: feed-archive
         annotations:
-          summary: Feed archive inventory contains conflicts or invalid state
-          description: At least one sticky remote conflict or other invalid durable inventory record requires operator investigation.
+          summary: Feed archive inventory contains S3 conflicts or invalid state
+          description: At least one sticky remote conflict or other invalid durable inventory record requires operator investigation (conflicts!=0).
+
+      - alert: FeedArchiveMaintenanceUnitFailed
+        expr: node_systemd_unit_state{name="feed-archive-maintenance.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: feed-archive-maintenance.service is failed
+          description: The S3 sync/metrics/retain oneshot exited failed; inspect journalctl -u feed-archive-maintenance.service.
+
+      - alert: FeedArchiveVenuesUnitFailed
+        expr: node_systemd_unit_state{name="feed-archive-venues.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: feed-archive-venues.service is failed
+          description: The venue Parquet archive oneshot exited failed; inspect journalctl -u feed-archive-venues.service.
+
+      - alert: FeedArchiveMaintenanceTimerInactive
+        expr: node_systemd_unit_state{name="feed-archive-maintenance.timer",state="active"} == 0
+        for: 15m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: feed-archive-maintenance.timer is not active
+          description: The maintenance timer is not active; archive sync/retention will not run on schedule.
+
+      - alert: FeedArchiveVenuesTimerInactive
+        expr: node_systemd_unit_state{name="feed-archive-venues.timer",state="active"} == 0
+        for: 15m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: feed-archive-venues.timer is not active
+          description: The venues archive timer is not active; local Parquet archival will not run on schedule.
 
       - alert: FeedArchiveRunSuccessStale
-        expr: (feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx"} > 0 and (time() - feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx"} > 1800)) or absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+        expr: |
+          (
+            feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx|binance|bybit|lighter"} > 0
+            and (time() - feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx|binance|bybit|lighter"} > 3600)
+          )
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="binance"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="bybit"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="lighter"})
         for: 10m
         labels:
           severity: critical
           service: feed-archive
         annotations:
           summary: Feed archive success timestamp is stale or missing
-          description: The last recorded successful archive run for {{ $labels.venue }} is more than 30 minutes old, or that venue's series has disappeared.
+          description: The last recorded successful archive run for {{ $labels.venue }} is more than 60 minutes old, or that venue's series has disappeared.
 
       - alert: FeedArchiveCursorLagNonzero
         expr: max(feed_parquet_source_cursor_lag_bytes) > 0
@@ -84,7 +170,14 @@ groups:
           description: At least one bounded source did not drain to its durable end offset.
 
       - alert: FeedArchiveRunMetricsMissing
-        expr: absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+        expr: |
+          absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="binance"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="bybit"})
+          or absent(feed_parquet_run_success_timestamp_seconds{venue="lighter"})
         for: 15m
         labels:
           severity: critical
@@ -101,4 +194,4 @@ groups:
           service: feed-archive
         annotations:
           summary: Feed archive lifecycle metrics are missing
-          description: Node exporter has not exposed one or more required low-cardinality lifecycle metrics for 15 minutes.
+          description: Node exporter has not exposed one or more required low-cardinality lifecycle metrics for 15 minutes. Ensure textfile collector reads /var/lib/feed-archive.

@@ -1,0 +1,76 @@
+# Alert rules for the public bybit-feed data plane (no auth/OMS).
+# Install to /etc/prometheus/ and list in rule_files (see deploy/prometheus/).
+
+groups:
+  - name: bybit-feed
+    interval: 30s
+    rules:
+      - alert: BybitFeedNotReady
+        expr: bybit_feed_ready == 0
+        for: 5m
+        labels:
+          severity: page
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed readiness is down"
+          description: "bybit_feed_ready has been 0 for more than 5 minutes. Inspect /readyz on 127.0.0.1:6504."
+
+      - alert: BybitFeedMetricsUnavailable
+        expr: up{job="bybit-feed"} == 0
+        for: 5m
+        labels:
+          severity: page
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed metrics endpoint is unavailable"
+          description: "Prometheus cannot scrape the loopback health/metrics listener on 127.0.0.1:6504."
+
+      - alert: BybitFeedUnitFailed
+        expr: node_systemd_unit_state{name="bybit-feed.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: page
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed systemd unit is failed"
+          description: "node_exporter reports bybit-feed.service in state=failed."
+
+      - alert: BybitFeedJournalWritesFlat
+        expr: bybit_feed_ready == 1 and increase(bybit_feed_journal_writes_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: page
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed journal writes are flat while ready"
+          description: "Ready feed has recorded no journal_writes_total increase for 10 minutes."
+
+      - alert: BybitFeedPersistenceErrors
+        expr: increase(bybit_feed_persistence_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed persistence errors rising"
+          description: "persistence_errors_total increased in the last 10 minutes."
+
+      - alert: BybitFeedClickHouseRetries
+        expr: increase(bybit_feed_clickhouse_retries_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed ClickHouse retries rising"
+          description: "clickhouse_retries_total increased; inspect projector/CH connectivity."
+
+      - alert: BybitFeedUnknownEvents
+        expr: increase(bybit_feed_unknown_events_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: bybit-feed
+        annotations:
+          summary: "bybit-feed unknown events increased"
+          description: "unknown_events_total increased; inspect metadata and symbol normalization."

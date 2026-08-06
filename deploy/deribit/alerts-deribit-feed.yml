@@ -3,16 +3,67 @@
 
 groups:
   - name: deribit-feed
+    interval: 30s
     rules:
       - alert: DeribitFeedNotReady
         expr: deribit_feed_ready == 0
-        for: 2m
+        for: 5m
         labels:
           severity: page
           service: deribit-feed
         annotations:
           summary: "deribit-feed readiness is down"
-          description: "deribit_feed_ready has been 0 for more than 2 minutes. Inspect /readyz on 127.0.0.1:6104."
+          description: "deribit_feed_ready has been 0 for more than 5 minutes. Inspect /readyz on 127.0.0.1:6104."
+
+      - alert: DeribitFeedMetricsUnavailable
+        expr: up{job="deribit-feed"} == 0
+        for: 5m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed metrics endpoint is unavailable"
+          description: "Prometheus cannot scrape the loopback health/metrics listener on 127.0.0.1:6104."
+
+      - alert: DeribitFeedUnitFailed
+        expr: node_systemd_unit_state{name="deribit-feed.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed systemd unit is failed"
+          description: "node_exporter reports deribit-feed.service in state=failed."
+
+      - alert: DeribitFeedJournalWritesFlat
+        expr: deribit_feed_ready == 1 and increase(deribit_feed_journal_writes_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed journal writes are flat while ready"
+          description: "Ready feed has recorded no journal_writes_total increase for 10 minutes."
+
+      - alert: DeribitFeedPersistenceErrors
+        expr: increase(deribit_feed_persistence_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed persistence errors rising"
+          description: "persistence_errors_total increased in the last 10 minutes."
+
+      - alert: DeribitFeedClickHouseRetries
+        expr: increase(deribit_feed_clickhouse_retries_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: deribit-feed
+        annotations:
+          summary: "deribit-feed ClickHouse retries rising"
+          description: "clickhouse_retries_total increased; inspect projector/CH connectivity."
 
       - alert: DeribitFeedSubscriptionPending
         expr: deribit_feed_subscription_pending > 0

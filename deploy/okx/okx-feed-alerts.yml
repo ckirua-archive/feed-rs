@@ -1,0 +1,99 @@
+# Alert rules for the public okx-feed data plane (no auth/OMS).
+# Install to /etc/prometheus/ and list in rule_files (see deploy/prometheus/).
+#
+# OKX exposes persistence_accepted_total (not journal_writes_total); flat-journal
+# alerts use that counter as the write progress signal.
+
+groups:
+  - name: okx-feed
+    interval: 30s
+    rules:
+      - alert: OkxFeedNotReady
+        expr: okx_feed_ready == 0
+        for: 5m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed readiness is down"
+          description: "okx_feed_ready has been 0 for more than 5 minutes. Inspect /readyz on 127.0.0.1:6304."
+
+      - alert: OkxFeedMetricsUnavailable
+        expr: up{job="okx-feed"} == 0
+        for: 5m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed metrics endpoint is unavailable"
+          description: "Prometheus cannot scrape the loopback health/metrics listener on 127.0.0.1:6304."
+
+      - alert: OkxFeedUnitFailed
+        expr: node_systemd_unit_state{name="okx-feed.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed systemd unit is failed"
+          description: "node_exporter reports okx-feed.service in state=failed."
+
+      - alert: OkxFeedJournalWritesFlat
+        expr: okx_feed_ready == 1 and increase(okx_feed_persistence_accepted_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed journal writes are flat while ready"
+          description: "Ready feed has recorded no persistence_accepted_total increase for 10 minutes."
+
+      - alert: OkxFeedPersistenceErrors
+        expr: increase(okx_feed_persistence_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed persistence errors rising"
+          description: "persistence_errors_total increased in the last 10 minutes."
+
+      - alert: OkxFeedClickHouseDeadLetters
+        expr: increase(okx_feed_clickhouse_dead_letters_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed ClickHouse dead-letters rising"
+          description: "clickhouse_dead_letters_total increased; inspect poison-skip / CH insert path."
+
+      - alert: OkxFeedClickHouseRetries
+        expr: increase(okx_feed_clickhouse_retries_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: okx-feed
+        annotations:
+          summary: "okx-feed ClickHouse retries rising"
+          description: "clickhouse_retries_total increased; inspect projector/CH connectivity."
+
+      - alert: OkxFeedJournalWorkerFailed
+        expr: okx_feed_journal_worker_failed == 1
+        for: 2m
+        labels:
+          severity: page
+          service: okx-feed
+        annotations:
+          summary: "okx-feed journal worker failed"
+          description: "okx_feed_journal_worker_failed is 1; check journalctl -u okx-feed."
+
+      - alert: OkxFeedUnknownEvents
+        expr: increase(okx_feed_unknown_events_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: okx-feed
+        annotations:
+          summary: "okx-feed unknown events increased"
+          description: "unknown_events_total increased; inspect metadata and symbol normalization."

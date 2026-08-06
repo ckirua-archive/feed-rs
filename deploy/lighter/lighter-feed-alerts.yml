@@ -1,0 +1,76 @@
+# Alert rules for the public lighter-feed data plane (no auth/OMS).
+# Install to /etc/prometheus/ and list in rule_files (see deploy/prometheus/).
+
+groups:
+  - name: lighter-feed
+    interval: 30s
+    rules:
+      - alert: LighterFeedNotReady
+        expr: lighter_feed_ready == 0
+        for: 5m
+        labels:
+          severity: page
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed readiness is down"
+          description: "lighter_feed_ready has been 0 for more than 5 minutes. Inspect /readyz on 127.0.0.1:6604."
+
+      - alert: LighterFeedMetricsUnavailable
+        expr: up{job="lighter-feed"} == 0
+        for: 5m
+        labels:
+          severity: page
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed metrics endpoint is unavailable"
+          description: "Prometheus cannot scrape the loopback health/metrics listener on 127.0.0.1:6604."
+
+      - alert: LighterFeedUnitFailed
+        expr: node_systemd_unit_state{name="lighter-feed.service",state="failed"} == 1
+        for: 1m
+        labels:
+          severity: page
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed systemd unit is failed"
+          description: "node_exporter reports lighter-feed.service in state=failed."
+
+      - alert: LighterFeedJournalWritesFlat
+        expr: lighter_feed_ready == 1 and increase(lighter_feed_journal_writes_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: page
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed journal writes are flat while ready"
+          description: "Ready feed has recorded no journal_writes_total increase for 10 minutes."
+
+      - alert: LighterFeedPersistenceErrors
+        expr: increase(lighter_feed_persistence_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: page
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed persistence errors rising"
+          description: "persistence_errors_total increased in the last 10 minutes."
+
+      - alert: LighterFeedClickHouseRetries
+        expr: increase(lighter_feed_clickhouse_retries_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed ClickHouse retries rising"
+          description: "clickhouse_retries_total increased; inspect projector/CH connectivity."
+
+      - alert: LighterFeedUnknownEvents
+        expr: increase(lighter_feed_unknown_events_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: lighter-feed
+        annotations:
+          summary: "lighter-feed unknown events increased"
+          description: "unknown_events_total increased; inspect metadata and symbol normalization."

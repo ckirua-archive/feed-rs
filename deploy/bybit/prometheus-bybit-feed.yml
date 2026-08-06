@@ -1,0 +1,15 @@
+# Scrape fragment for bybit-feed health/metrics on this host.
+# Merge into prometheus.yml scrape_configs (see deploy/prometheus/).
+#
+# Target: loopback health listener (BYBIT_HEALTH_PORT=6504).
+
+- job_name: bybit-feed
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  metrics_path: /metrics
+  static_configs:
+    - targets: ['127.0.0.1:6504']
+      labels:
+        service: bybit-feed
+        venue: bybit
+        market_data: public
