@@ -12,6 +12,9 @@ hip3-journal = { path = "../hip3-journal" }
 hip3-types = { path = "../hip3-types" }
 kraken-journal = { path = "../kraken-journal" }
 kraken-types = { path = "../kraken-types" }
+binance-types = { path = "../binance-types" }
+bybit-types = { path = "../bybit-types" }
+lighter-types = { path = "../lighter-types" }
 fs2 = "0.4"
 rmp-serde.workspace = true
 arrow-array.workspace = true

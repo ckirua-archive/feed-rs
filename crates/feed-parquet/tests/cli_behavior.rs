@@ -149,7 +149,7 @@ fn help_is_successful_and_lists_the_stable_interface() {
     assert!(output.stderr.is_empty());
     let stdout = stdout(&output);
     assert!(stdout.starts_with(
-        "Usage: feed-archive <hip3|deribit|kraken|okx> --journal <path> --archive <path> --cursor-dir <path>"
+        "Usage: feed-archive <hip3|deribit|kraken|okx|binance|bybit|lighter> --journal <path> --archive <path> --cursor-dir <path>"
     ));
     assert!(stdout.contains("--batch-size <N>"));
     assert!(stdout.contains("--compression-level <N>"));
@@ -226,7 +226,7 @@ fn removed_metrics_history_flag_is_rejected_before_data_access() {
 
 #[test]
 fn stream_is_restricted_to_hip3_and_deribit() {
-    for venue in ["kraken", "okx"] {
+    for venue in ["kraken", "okx", "binance", "bybit", "lighter"] {
         let root = TestDir::new();
         let required = required_args(&root);
         let mut args = vec![venue];
@@ -244,7 +244,7 @@ fn stream_is_restricted_to_hip3_and_deribit() {
 
 #[test]
 fn journal_paths_are_validated_before_creating_archive_state() {
-    for venue in ["hip3", "deribit", "kraken", "okx"] {
+    for venue in ["hip3", "deribit", "kraken", "okx", "binance", "bybit", "lighter"] {
         let root = TestDir::new();
         let required = required_args(&root);
         let mut args = vec![venue];
@@ -261,7 +261,7 @@ fn journal_paths_are_validated_before_creating_archive_state() {
         assert!(!root.join("cursors").exists());
     }
 
-    for venue in ["hip3", "deribit", "kraken", "okx"] {
+    for venue in ["hip3", "deribit", "kraken", "okx", "binance", "bybit", "lighter"] {
         let root = TestDir::new();
         let journal = root.join("journal");
         if matches!(venue, "hip3" | "deribit") {

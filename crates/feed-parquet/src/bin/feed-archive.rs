@@ -15,7 +15,7 @@ const DEFAULT_BATCH_SIZE: usize = 10_000;
 const DEFAULT_COMPRESSION_LEVEL: i32 = 3;
 const DEFAULT_ROW_GROUP_SIZE: usize = 65_536;
 
-const USAGE: &str = "Usage: feed-archive <hip3|deribit|kraken|okx> --journal <path> --archive <path> --cursor-dir <path> [--batch-size N] [--compression-level N] [--row-group-size N] [--stream NAME] [--metrics-file PATH]\n\nOptions:\n  --journal <path>          Journal root (HIP3/Deribit) or journal file (Kraken/OKX)\n  --archive <path>          Local Parquet archive root\n  --cursor-dir <path>       Directory for venue- and stream-specific cursors\n  --batch-size <N>          Maximum rows per adapter call [default: 10000]\n  --compression-level <N>   Zstandard compression level [default: 3]\n  --row-group-size <N>      Maximum Parquet rows per row group [default: 65536]\n  --stream <NAME>           One HIP3 or Deribit stream; omit to archive all streams\n  --metrics-file <PATH>     Atomically replace run metrics after success\n  -h, --help                Print help\n\nHIP3 streams:\n  symbols, mids, contexts, books, trades, status (or canonical feed-* names)\nDeribit streams:\n  symbols, mids, contexts, books, trades, volatility, price-index,\n  estimated-expiration, perpetual, instrument-state, status\n  (or canonical feed-* names)";
+const USAGE: &str = "Usage: feed-archive <hip3|deribit|kraken|okx|binance|bybit|lighter> --journal <path> --archive <path> --cursor-dir <path> [--batch-size N] [--compression-level N] [--row-group-size N] [--stream NAME] [--metrics-file PATH]\n\nOptions:\n  --journal <path>          Journal root (HIP3/Deribit) or journal file (Kraken/OKX/Binance/Bybit/Lighter)\n  --archive <path>          Local Parquet archive root\n  --cursor-dir <path>       Directory for venue- and stream-specific cursors\n  --batch-size <N>          Maximum rows per adapter call [default: 10000]\n  --compression-level <N>   Zstandard compression level [default: 3]\n  --row-group-size <N>      Maximum Parquet rows per row group [default: 65536]\n  --stream <NAME>           One HIP3 or Deribit stream; omit to archive all streams\n  --metrics-file <PATH>     Atomically replace run metrics after success\n  -h, --help                Print help\n\nHIP3 streams:\n  symbols, mids, contexts, books, trades, status (or canonical feed-* names)\nDeribit streams:\n  symbols, mids, contexts, books, trades, volatility, price-index,\n  estimated-expiration, perpetual, instrument-state, status\n  (or canonical feed-* names)";
 
 #[derive(Clone, Copy)]
 enum Venue {
@@ -23,6 +23,9 @@ enum Venue {
     Deribit,
     Kraken,
     Okx,
+    Binance,
+    Bybit,
+    Lighter,
 }
 
 impl Venue {
@@ -32,8 +35,11 @@ impl Venue {
             "deribit" => Ok(Self::Deribit),
             "kraken" => Ok(Self::Kraken),
             "okx" => Ok(Self::Okx),
+            "binance" => Ok(Self::Binance),
+            "bybit" => Ok(Self::Bybit),
+            "lighter" => Ok(Self::Lighter),
             _ => Err(format!(
-                "unknown venue `{value}`; expected hip3, deribit, kraken, or okx"
+                "unknown venue `{value}`; expected hip3, deribit, kraken, okx, binance, bybit, or lighter"
             )),
         }
     }
@@ -44,6 +50,9 @@ impl Venue {
             Self::Deribit => "deribit",
             Self::Kraken => "kraken",
             Self::Okx => "okx",
+            Self::Binance => "binance",
+            Self::Bybit => "bybit",
+            Self::Lighter => "lighter",
         }
     }
 }
@@ -69,6 +78,9 @@ enum TailPlan {
     Deribit(Vec<(DeribitSource, ArchiveCursor)>),
     Kraken(ArchiveCursor),
     Okx(ArchiveCursor),
+    Binance(ArchiveCursor),
+    Bybit(ArchiveCursor),
+    Lighter(ArchiveCursor),
 }
 
 fn main() -> ExitCode {
@@ -191,13 +203,15 @@ fn parse_args() -> Result<Parsed, String> {
                 parse_deribit_stream(name)?;
             }
         }
-        Venue::Kraken | Venue::Okx if stream.is_some() => {
+        Venue::Kraken | Venue::Okx | Venue::Binance | Venue::Bybit | Venue::Lighter
+            if stream.is_some() =>
+        {
             return Err(format!(
                 "`--stream` is not valid for {}; it is supported only for hip3 and deribit",
                 venue.name()
             ));
         }
-        Venue::Kraken | Venue::Okx => {}
+        Venue::Kraken | Venue::Okx | Venue::Binance | Venue::Bybit | Venue::Lighter => {}
     }
 
     Ok(Parsed::Run(Options {
@@ -274,6 +288,9 @@ fn run(options: Options) -> Result<(), String> {
         }
         TailPlan::Kraken(boundary) => drain_kraken(&options, &archive, *boundary)?,
         TailPlan::Okx(boundary) => drain_okx(&options, &archive, *boundary)?,
+        TailPlan::Binance(boundary) => drain_binance(&options, &archive, *boundary)?,
+        TailPlan::Bybit(boundary) => drain_bybit(&options, &archive, *boundary)?,
+        TailPlan::Lighter(boundary) => drain_lighter(&options, &archive, *boundary)?,
     }
 
     if let (Some(metrics_file), Some(inventory_before)) =
@@ -344,6 +361,9 @@ fn plan_contains_source(plan: &TailPlan, source_name: &str) -> bool {
         }),
         TailPlan::Kraken(_) => source_name == "kraken:journal",
         TailPlan::Okx(_) => source_name == "okx:journal",
+        TailPlan::Binance(_) => source_name == "binance:journal",
+        TailPlan::Bybit(_) => source_name == "bybit:journal",
+        TailPlan::Lighter(_) => source_name == "lighter:journal",
     }
 }
 
@@ -444,6 +464,60 @@ fn fresh_source_metrics(
                 cursor_lag_bytes,
             }])
         }
+        TailPlan::Binance(_) => {
+            let default = ArchiveCursor {
+                day: Some(0),
+                offset: 0,
+            };
+            let tail = feed_parquet::binance::snapshot_tail(&options.journal)
+                .map_err(|error| format!("binance:journal: {error}"))?;
+            let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "binance", "journal"))
+                .load(default)
+                .map_err(|error| format!("binance:journal: {error}"))?;
+            let cursor_lag_bytes = feed_parquet::binance::journal_byte_distance(cursor, tail)
+                .map_err(|error| format!("binance:journal: {error}"))?;
+            Ok(vec![SourceRunMetrics {
+                venue: "binance".to_owned(),
+                source: "journal".to_owned(),
+                cursor_lag_bytes,
+            }])
+        }
+        TailPlan::Bybit(_) => {
+            let default = ArchiveCursor {
+                day: Some(0),
+                offset: 0,
+            };
+            let tail = feed_parquet::bybit::snapshot_tail(&options.journal)
+                .map_err(|error| format!("bybit:journal: {error}"))?;
+            let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "bybit", "journal"))
+                .load(default)
+                .map_err(|error| format!("bybit:journal: {error}"))?;
+            let cursor_lag_bytes = feed_parquet::bybit::journal_byte_distance(cursor, tail)
+                .map_err(|error| format!("bybit:journal: {error}"))?;
+            Ok(vec![SourceRunMetrics {
+                venue: "bybit".to_owned(),
+                source: "journal".to_owned(),
+                cursor_lag_bytes,
+            }])
+        }
+        TailPlan::Lighter(_) => {
+            let default = ArchiveCursor {
+                day: Some(0),
+                offset: 0,
+            };
+            let tail = feed_parquet::lighter::snapshot_tail(&options.journal)
+                .map_err(|error| format!("lighter:journal: {error}"))?;
+            let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "lighter", "journal"))
+                .load(default)
+                .map_err(|error| format!("lighter:journal: {error}"))?;
+            let cursor_lag_bytes = feed_parquet::lighter::journal_byte_distance(cursor, tail)
+                .map_err(|error| format!("lighter:journal: {error}"))?;
+            Ok(vec![SourceRunMetrics {
+                venue: "lighter".to_owned(),
+                source: "journal".to_owned(),
+                cursor_lag_bytes,
+            }])
+        }
     }
 }
 
@@ -457,9 +531,15 @@ fn validate_journal_path(options: &Options) -> Result<(), String> {
     })?;
     let expected = match options.venue {
         Venue::Hip3 | Venue::Deribit if metadata.is_dir() => return Ok(()),
-        Venue::Kraken | Venue::Okx if metadata.is_file() => return Ok(()),
+        Venue::Kraken | Venue::Okx | Venue::Binance | Venue::Bybit | Venue::Lighter
+            if metadata.is_file() =>
+        {
+            return Ok(())
+        }
         Venue::Hip3 | Venue::Deribit => "a directory",
-        Venue::Kraken | Venue::Okx => "a regular file",
+        Venue::Kraken | Venue::Okx | Venue::Binance | Venue::Bybit | Venue::Lighter => {
+            "a regular file"
+        }
     };
     Err(format!(
         "{} journal path {:?} must be {expected}",
@@ -506,6 +586,15 @@ fn capture_tail_plan(options: &Options) -> Result<TailPlan, String> {
         Venue::Okx => feed_parquet::okx::snapshot_tail(&options.journal)
             .map(TailPlan::Okx)
             .map_err(|error| format!("okx:journal: {error}")),
+        Venue::Binance => feed_parquet::binance::snapshot_tail(&options.journal)
+            .map(TailPlan::Binance)
+            .map_err(|error| format!("binance:journal: {error}")),
+        Venue::Bybit => feed_parquet::bybit::snapshot_tail(&options.journal)
+            .map(TailPlan::Bybit)
+            .map_err(|error| format!("bybit:journal: {error}")),
+        Venue::Lighter => feed_parquet::lighter::snapshot_tail(&options.journal)
+            .map(TailPlan::Lighter)
+            .map_err(|error| format!("lighter:journal: {error}")),
     }
 }
 
@@ -654,6 +743,117 @@ fn drain_okx(
     println!("okx:journal committed {total} rows");
     Ok(())
 }
+fn drain_binance(
+    options: &Options,
+    archive: &ParquetArchive,
+    boundary: ArchiveCursor,
+) -> Result<(), String> {
+    let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "binance", "journal"));
+    let default = ArchiveCursor {
+        day: Some(0),
+        offset: 0,
+    };
+    let mut total = 0usize;
+    loop {
+        let durable = cursor
+            .load(default)
+            .map_err(|error| format!("binance:journal: {error}"))?;
+        if cursor_at_or_beyond(durable, boundary) {
+            break;
+        }
+        let rows = feed_parquet::binance::archive_batch_until(
+            &options.journal,
+            archive,
+            &cursor,
+            options.batch_size,
+            boundary,
+        )
+        .map_err(|error| format!("binance:journal: {error}"))?;
+        total = total
+            .checked_add(rows)
+            .ok_or_else(|| "binance:journal: committed row total overflowed".to_owned())?;
+        if rows == 0 {
+            break;
+        }
+    }
+    println!("binance:journal committed {total} rows");
+    Ok(())
+}
+
+fn drain_bybit(
+    options: &Options,
+    archive: &ParquetArchive,
+    boundary: ArchiveCursor,
+) -> Result<(), String> {
+    let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "bybit", "journal"));
+    let default = ArchiveCursor {
+        day: Some(0),
+        offset: 0,
+    };
+    let mut total = 0usize;
+    loop {
+        let durable = cursor
+            .load(default)
+            .map_err(|error| format!("bybit:journal: {error}"))?;
+        if cursor_at_or_beyond(durable, boundary) {
+            break;
+        }
+        let rows = feed_parquet::bybit::archive_batch_until(
+            &options.journal,
+            archive,
+            &cursor,
+            options.batch_size,
+            boundary,
+        )
+        .map_err(|error| format!("bybit:journal: {error}"))?;
+        total = total
+            .checked_add(rows)
+            .ok_or_else(|| "bybit:journal: committed row total overflowed".to_owned())?;
+        if rows == 0 {
+            break;
+        }
+    }
+    println!("bybit:journal committed {total} rows");
+    Ok(())
+}
+
+fn drain_lighter(
+    options: &Options,
+    archive: &ParquetArchive,
+    boundary: ArchiveCursor,
+) -> Result<(), String> {
+    let cursor = CursorStore::new(cursor_path(&options.cursor_dir, "lighter", "journal"));
+    let default = ArchiveCursor {
+        day: Some(0),
+        offset: 0,
+    };
+    let mut total = 0usize;
+    loop {
+        let durable = cursor
+            .load(default)
+            .map_err(|error| format!("lighter:journal: {error}"))?;
+        if cursor_at_or_beyond(durable, boundary) {
+            break;
+        }
+        let rows = feed_parquet::lighter::archive_batch_until(
+            &options.journal,
+            archive,
+            &cursor,
+            options.batch_size,
+            boundary,
+        )
+        .map_err(|error| format!("lighter:journal: {error}"))?;
+        total = total
+            .checked_add(rows)
+            .ok_or_else(|| "lighter:journal: committed row total overflowed".to_owned())?;
+        if rows == 0 {
+            break;
+        }
+    }
+    println!("lighter:journal committed {total} rows");
+    Ok(())
+}
+
 
 fn cursor_at_or_beyond(cursor: ArchiveCursor, boundary: ArchiveCursor) -> bool {
     match (cursor.day, boundary.day) {

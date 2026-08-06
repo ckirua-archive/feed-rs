@@ -7,10 +7,13 @@
 //! rather than replacing published data.
 
 mod cursor;
+pub mod binance;
+pub mod bybit;
 pub mod deribit;
 pub mod hip3;
 mod inventory;
 pub mod kraken;
+pub mod lighter;
 mod metrics;
 pub mod okx;
 mod parquet;
