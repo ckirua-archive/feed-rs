@@ -349,6 +349,18 @@ feed-archive-lifecycle retain \
   --max-delete-files N \
   [--dry-run]
 
+feed-archive-lifecycle retain-journals \
+  --archive PATH \
+  --cursor-dir PATH \
+  --target-id ID \
+  --venue-root PATH \
+  [--venue-root PATH ...] \
+  --min-age-days N \
+  --max-delete-bytes N \
+  --max-delete-trees N \
+  [--rotate-lock PATH] \
+  [--dry-run]
+
 feed-archive-lifecycle metrics \
   --archive PATH \
   --output PATH \
@@ -649,11 +661,17 @@ The production examples install
 [`feed-archive-lifecycle.env.example`](../deploy/feed-archive/feed-archive-lifecycle.env.example)
 as `/etc/feed-archive/feed-archive-lifecycle.env`, and provide the
 [`feed-archive-maintenance.service`](../deploy/feed-archive/feed-archive-maintenance.service)
-and [`timer`](../deploy/feed-archive/feed-archive-maintenance.timer). The
-service holds `/run/feed-archive/maintenance.lock` across
+and [`timer`](../deploy/feed-archive/feed-archive-maintenance.timer), plus
+[`feed-archive-venues`](../deploy/feed-archive/feed-archive-venues.service) /
+[`feed-archive-journal-reclaim`](../deploy/feed-archive/feed-archive-journal-reclaim.service)
+units. The maintenance service holds `/run/feed-archive/maintenance.lock` across
 `sync-s3 --expected-target-id "$ARCHIVE_TARGET_ID" && metrics && retain`.
-Destination drift therefore fails before credentials/network and stops the
-later metrics and destructive retention work. The timer runs every 15 minutes,
+Journal reclaim takes the same maintenance flock and additionally holds
+`/run/feed-archive/journal-rotate.lock` (override with `JOURNAL_ROTATE_LOCK`)
+for the whole pass so Lane D heal/rotate and Lane A's hip3 rotate helper can
+serialize against reclaim without racing live journal moves. Destination drift
+therefore fails before credentials/network and stops the later metrics and
+destructive retention work. The maintenance timer runs every 15 minutes,
 is persistent, and adds up to two minutes of randomized delay.
 [`node-exporter-textfile.conf`](../deploy/feed-archive/node-exporter-textfile.conf)
 collects distinct capacity and per-venue run files from `/var/lib/feed-archive`;
@@ -694,16 +712,57 @@ one-shot archive/sync/metrics sequence. Local retention already completed before
 rollback cannot be reconstructed from the lifecycle command; restore only from
 an independently verified remote copy into a separate recovery location.
 
-### Journal retention remains manual
+### Closed journal reclaim (after verified Parquet+S3)
 
-`retain` deletes only inventory-registered local `*.parquet` parts. It never
-deletes, truncates, rotates, or rewrites a source journal. Journal retention is
-explicitly manual and outside this lifecycle implementation. A dated HIP3 or
-Deribit segment may be considered manually only after every required ClickHouse
-and Parquet cursor is beyond its confirmed complete length; missing, disabled,
-ambiguous, or behind consumers mean keep it. Kraken and OKX use offsets into
-monolithic journals and require a rotation boundary understood by every
-consumer before any manual reclamation. Never operate on an active journal.
+`retain` still deletes only inventory-registered local `*.parquet` parts. It
+never deletes, truncates, rotates, or rewrites a **live** journal under
+`…/journal/`.
+
+Closed leftovers are reclaimed by a separate one-shot:
+
+```text
+feed-archive-lifecycle retain-journals \
+  --archive PATH \
+  --cursor-dir PATH \
+  --target-id ID \
+  --venue-root PATH [--venue-root PATH ...] \
+  --min-age-days N \
+  --max-delete-bytes N \
+  --max-delete-trees N \
+  [--rotate-lock PATH] \
+  [--dry-run]
+```
+
+Each `--venue-root` must be a `*-feed` state directory (for example
+`/var/lib/okx-feed`). Only immediate children named `journal-archive-*` or
+`journal-quarantine-*` are candidates. Eligibility is fail-closed:
+
+1. Inventory for `--target-id` has **zero** remote conflicts and **zero**
+   upload-eligible (pending) parts — S3 must already be the durable copy.
+2. Candidate tree mtime is at least `--min-age-days` old (default env: 7).
+3. If the tree contains `YYYY-MM-DD` day directories (HIP3/Deribit-style), every
+   durable cursor matching `{venue}--*.cursor.json` must have `day` **strictly
+   greater** than the newest dated day in that tree. Same-day leftover archives
+   after a live rotate stay until Lane A's rotate helper advances/resets cursors
+   onto a later day — do not reimplement hip3 catchup here.
+4. Symlinked candidates and trees containing symlinks are skipped.
+
+Monolithic OKX JSONL / msgpack quarantine trees without dated day directories rely
+on (1)+(2) only: they are closed copies beside a fresh live journal, not active
+cursor sources.
+
+Production wiring: enable
+[`feed-archive-journal-reclaim.timer`](../deploy/feed-archive/feed-archive-journal-reclaim.timer)
+after maintenance is green. The unit runs as root solely so it can unlink
+venue-owned trees, still under `ProtectSystem=strict` with explicit
+`ReadWritePaths` limited to the seven venue roots plus `/run/feed-archive`.
+
+**Rotate lock contract (Lane D / Lane A):** before moving a live journal aside,
+take an exclusive flock on `/run/feed-archive/journal-rotate.lock` (same path as
+`JOURNAL_ROTATE_LOCK`). `retain-journals` holds that lock for its entire pass.
+After Lane A lands catchup-nonblocking auto-rotate, mid-catchup restarts without
+rotate should be unnecessary; reclaim then deletes the resulting
+`journal-archive-*` once cursors and S3 gates pass.
 
 ## Verify with Apache Arrow Rust Parquet tools
 

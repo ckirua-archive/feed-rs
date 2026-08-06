@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule venue journal → Parquet archival
+
+[Timer]
+Unit=feed-archive-venues.service
+OnCalendar=*-*-* *:05/15:00
+Persistent=true
+RandomizedDelaySec=2m
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

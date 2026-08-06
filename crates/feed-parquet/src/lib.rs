@@ -12,6 +12,7 @@ pub mod bybit;
 pub mod deribit;
 pub mod hip3;
 mod inventory;
+mod journal_reclaim;
 pub mod kraken;
 pub mod lighter;
 mod metrics;
@@ -37,6 +38,10 @@ pub use metrics::{
     RunMetrics, SourceRunMetrics, TargetMetrics, TargetTimestamp,
 };
 pub use parquet::ParquetArchive;
+pub use journal_reclaim::{
+    reclaim_closed_journals, JournalReclaimConfig, JournalReclaimError, JournalReclaimReport,
+    JOURNAL_ROTATE_LOCK_PATH,
+};
 pub use retention::{
     retain_verified_parts, retain_verified_parts_with, RetentionConfig, RetentionEnvironment,
     RetentionError, RetentionFailurePoint, RetentionReport,

@@ -1,0 +1,55 @@
+[Unit]
+Description=Reclaim closed feed journal-archive and quarantine trees
+Documentation=file:///opt/feed-rs/docs/ARCHIVE.md
+After=feed-archive-maintenance.service
+Wants=feed-archive-maintenance.service
+ConditionPathIsDirectory=/var/lib/feed-archive/archive
+
+[Service]
+Type=oneshot
+# Root is required to unlink venue-owned journal-archive-* trees. The binary
+# only deletes directories whose names start with journal-archive- or
+# journal-quarantine- under the configured venue roots.
+User=root
+Group=root
+WorkingDirectory=/opt/feed-rs
+EnvironmentFile=/etc/feed-archive/feed-archive-lifecycle.env
+RuntimeDirectory=feed-archive
+RuntimeDirectoryMode=0750
+UMask=0027
+
+# Share the maintenance flock so sync/retain and journal reclaim never overlap,
+# and take JOURNAL_ROTATE_LOCK inside the binary so Lane D heal/rotate waits.
+ExecStart=/usr/bin/flock --exclusive --nonblock /run/feed-archive/maintenance.lock /bin/sh -ec 'set -eu; roots=""; for root in $${JOURNAL_VENUE_ROOTS}; do roots="$${roots} --venue-root $${root}"; done; /opt/feed-rs/bin/feed-archive-lifecycle retain-journals --archive "$${ARCHIVE_PATH}" --cursor-dir "$${ARCHIVE_CURSOR_DIR}" --target-id "$${ARCHIVE_TARGET_ID}" $${roots} --min-age-days "$${JOURNAL_RECLAIM_MIN_AGE_DAYS}" --max-delete-bytes "$${JOURNAL_RECLAIM_MAX_DELETE_BYTES}" --max-delete-trees "$${JOURNAL_RECLAIM_MAX_DELETE_TREES}" --rotate-lock "$${JOURNAL_ROTATE_LOCK}"'
+TimeoutStartSec=30m
+
+ReadWritePaths=/var/lib/binance-feed /var/lib/bybit-feed /var/lib/deribit-feed /var/lib/hip3-feed /var/lib/kraken-feed /var/lib/lighter-feed /var/lib/okx-feed /run/feed-archive
+ReadOnlyPaths=/var/lib/feed-archive
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+LimitNOFILE=4096
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

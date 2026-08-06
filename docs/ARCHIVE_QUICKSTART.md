@@ -333,6 +333,18 @@ sudo install -m 0644 \
 sudo install -m 0644 \
   deploy/feed-archive/feed-archive-maintenance.timer \
   /etc/systemd/system/feed-archive-maintenance.timer
+sudo install -m 0644 \
+  deploy/feed-archive/feed-archive-venues.service \
+  /etc/systemd/system/feed-archive-venues.service
+sudo install -m 0644 \
+  deploy/feed-archive/feed-archive-venues.timer \
+  /etc/systemd/system/feed-archive-venues.timer
+sudo install -m 0644 \
+  deploy/feed-archive/feed-archive-journal-reclaim.service \
+  /etc/systemd/system/feed-archive-journal-reclaim.service
+sudo install -m 0644 \
+  deploy/feed-archive/feed-archive-journal-reclaim.timer \
+  /etc/systemd/system/feed-archive-journal-reclaim.timer
 ```
 
 Edit the environment file, load its nonsecret destination settings, generate
@@ -352,15 +364,24 @@ feed-archive-lifecycle target-id \
 
 sudo systemd-analyze verify \
   /etc/systemd/system/feed-archive-maintenance.service \
-  /etc/systemd/system/feed-archive-maintenance.timer
+  /etc/systemd/system/feed-archive-maintenance.timer \
+  /etc/systemd/system/feed-archive-venues.service \
+  /etc/systemd/system/feed-archive-venues.timer \
+  /etc/systemd/system/feed-archive-journal-reclaim.service \
+  /etc/systemd/system/feed-archive-journal-reclaim.timer
 sudo systemctl daemon-reload
+sudo systemctl enable --now feed-archive-venues.timer
 sudo systemctl enable --now feed-archive-maintenance.timer
+sudo systemctl enable --now feed-archive-journal-reclaim.timer
 sudo systemctl start feed-archive-maintenance.service
 sudo systemctl status feed-archive-maintenance.service
 ```
 
-The service runs `sync-s3 && metrics && retain`. Therefore retention does not run
-if upload verification or metrics publication fails.
+The maintenance service runs `sync-s3 && metrics && retain`. Therefore retention
+does not run if upload verification or metrics publication fails. Journal
+reclaim runs on its own timer after maintenance and only deletes closed
+`journal-archive-*` / `journal-quarantine-*` trees once S3 inventory is clean
+(see `docs/ARCHIVE.md`).
 
 Install the supplied Prometheus rules after adapting labels/routing:
 

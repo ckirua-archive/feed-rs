@@ -113,6 +113,26 @@ fn retain_args(archive: &Path, cursors: &Path) -> Vec<String> {
     ]
 }
 
+fn retain_journals_args(archive: &Path, cursors: &Path, venue_root: &Path) -> Vec<String> {
+    vec![
+        "retain-journals".to_owned(),
+        "--archive".to_owned(),
+        archive.display().to_string(),
+        "--cursor-dir".to_owned(),
+        cursors.display().to_string(),
+        "--target-id".to_owned(),
+        "target-a".to_owned(),
+        "--venue-root".to_owned(),
+        venue_root.display().to_string(),
+        "--min-age-days".to_owned(),
+        "7".to_owned(),
+        "--max-delete-bytes".to_owned(),
+        "1".to_owned(),
+        "--max-delete-trees".to_owned(),
+        "1".to_owned(),
+    ]
+}
+
 fn metrics_args(archive: &Path, output: &Path) -> Vec<String> {
     vec![
         "metrics".to_owned(),
@@ -163,6 +183,7 @@ fn help_is_exact_successful_and_available_for_every_command() {
         vec!["sync-s3", "--help"],
         vec!["target-id", "--help"],
         vec!["retain", "-h"],
+        vec!["retain-journals", "--help"],
         vec!["metrics", "--help"],
     ] {
         let output = lifecycle(&args);
@@ -172,6 +193,7 @@ fn help_is_exact_successful_and_available_for_every_command() {
         assert!(text.starts_with(expected_start));
         assert!(text.contains("[--target-id ID ...]"));
         assert!(text.contains("feed-archive-lifecycle target-id --endpoint HTTPS_URL"));
+        assert!(text.contains("feed-archive-lifecycle retain-journals --archive PATH"));
         assert!(text.contains("[--expected-target-id ID]"));
         assert!(text.contains("--path-style true|false"));
         assert!(text.ends_with("  -h, --help                 Print help\n"));
@@ -276,6 +298,37 @@ fn every_single_value_option_and_dry_run_reject_duplicates_before_side_effects()
     args.extend(["--dry-run".to_owned(), "--dry-run".to_owned()]);
     assert_parse_error_without_archive(&args, &archive);
 
+    let venue = root.join("missing-venue");
+    let journals = retain_journals_args(&archive, &cursors, &venue);
+    for flag in [
+        "--archive",
+        "--cursor-dir",
+        "--target-id",
+        "--min-age-days",
+        "--max-delete-bytes",
+        "--max-delete-trees",
+        "--rotate-lock",
+    ] {
+        let mut args = journals.clone();
+        if !args.iter().any(|candidate| candidate == flag) {
+            args.extend([flag.to_owned(), "1".to_owned()]);
+        }
+        let position = args.iter().position(|candidate| candidate == flag).unwrap();
+        args.extend([flag.to_owned(), args[position + 1].clone()]);
+        assert_parse_error_without_archive(&args, &archive);
+    }
+    let mut args = journals.clone();
+    args.extend([
+        "--venue-root".to_owned(),
+        venue.display().to_string(),
+        "--venue-root".to_owned(),
+        venue.display().to_string(),
+    ]);
+    assert_parse_error_without_archive(&args, &archive);
+    let mut args = journals;
+    args.extend(["--dry-run".to_owned(), "--dry-run".to_owned()]);
+    assert_parse_error_without_archive(&args, &archive);
+
     let metrics = metrics_args(&archive, &root.join("metrics.prom"));
     for (flag, value) in [
         ("--archive", archive.display().to_string()),
@@ -314,6 +367,10 @@ fn every_command_rejects_options_owned_by_other_commands() {
         ("--target-free-bytes", true),
         ("--max-delete-bytes", true),
         ("--max-delete-files", true),
+        ("--venue-root", true),
+        ("--min-age-days", true),
+        ("--max-delete-trees", true),
+        ("--rotate-lock", true),
         ("--dry-run", false),
         ("--output", true),
         ("--history-days", true),
@@ -340,6 +397,10 @@ fn every_command_rejects_options_owned_by_other_commands() {
         ("--target-free-bytes", true),
         ("--max-delete-bytes", true),
         ("--max-delete-files", true),
+        ("--venue-root", true),
+        ("--min-age-days", true),
+        ("--max-delete-trees", true),
+        ("--rotate-lock", true),
         ("--dry-run", false),
         ("--output", true),
         ("--history-days", true),
@@ -366,8 +427,39 @@ fn every_command_rejects_options_owned_by_other_commands() {
         ("--output", true),
         ("--history-days", true),
         ("--reserve-ratio", true),
+        ("--venue-root", true),
+        ("--min-age-days", true),
+        ("--max-delete-trees", true),
+        ("--rotate-lock", true),
     ] {
         let mut args = retain_args(&archive, &cursors);
+        args.push(flag.to_owned());
+        if has_value {
+            args.push("1".to_owned());
+        }
+        assert_parse_error_without_archive(&args, &archive);
+    }
+
+    let venue = root.join("missing-venue");
+    for (flag, has_value) in [
+        ("--endpoint", true),
+        ("--region", true),
+        ("--bucket", true),
+        ("--prefix", true),
+        ("--path-style", true),
+        ("--max-object-bytes", true),
+        ("--max-objects", true),
+        ("--expected-target-id", true),
+        ("--max-bytes", true),
+        ("--grace-days", true),
+        ("--start-free-bytes", true),
+        ("--target-free-bytes", true),
+        ("--max-delete-files", true),
+        ("--output", true),
+        ("--history-days", true),
+        ("--reserve-ratio", true),
+    ] {
+        let mut args = retain_journals_args(&archive, &cursors, &venue);
         args.push(flag.to_owned());
         if has_value {
             args.push("1".to_owned());
@@ -391,6 +483,10 @@ fn every_command_rejects_options_owned_by_other_commands() {
         ("--target-free-bytes", true),
         ("--max-delete-bytes", true),
         ("--max-delete-files", true),
+        ("--venue-root", true),
+        ("--min-age-days", true),
+        ("--max-delete-trees", true),
+        ("--rotate-lock", true),
         ("--dry-run", false),
     ] {
         let mut args = metrics_args(&archive, &root.join("metrics.prom"));
@@ -444,6 +540,27 @@ fn missing_values_and_required_arguments_are_rejected_before_side_effects() {
         let args = with_missing_value(retain_args(&archive, &root.join("cursors")), flag);
         assert_parse_error_without_archive(&args, &archive);
     }
+    for flag in [
+        "--archive",
+        "--cursor-dir",
+        "--target-id",
+        "--min-age-days",
+        "--max-delete-bytes",
+        "--max-delete-trees",
+    ] {
+        let args = with_missing_value(
+            retain_journals_args(&archive, &root.join("cursors"), &root.join("venue")),
+            flag,
+        );
+        assert_parse_error_without_archive(&args, &archive);
+    }
+    let mut missing_venue = retain_journals_args(&archive, &root.join("cursors"), &root.join("venue"));
+    let index = missing_venue
+        .iter()
+        .position(|candidate| candidate == "--venue-root")
+        .unwrap();
+    missing_venue.drain(index..=index + 1);
+    assert_parse_error_without_archive(&missing_venue, &archive);
     for flag in ["--endpoint", "--region", "--bucket"] {
         let mut args = target_id_args();
         let index = args.iter().position(|candidate| candidate == flag).unwrap();
@@ -470,6 +587,7 @@ fn missing_values_and_required_arguments_are_rejected_before_side_effects() {
         (vec!["sync-s3"], "--archive"),
         (vec!["target-id"], "--endpoint"),
         (vec!["retain"], "--archive"),
+        (vec!["retain-journals"], "--archive"),
         (vec!["metrics"], "--archive"),
     ] {
         let output = lifecycle(&args);
@@ -809,5 +927,31 @@ fn retention_dry_run_on_empty_archive_is_a_noop_and_creates_no_inventory() {
     assert!(line.contains(" examined_files=0 eligible_files=0 deleted_files=0 deleted_bytes=0 "));
     assert!(line.contains("would_delete_files=0 would_delete_bytes=0"));
     assert!(line.ends_with(" stopped_at_target=false stopped_at_limit=false\n"));
+    assert!(!archive.join(".feed-parquet-inventory.jsonl").exists());
+}
+
+#[test]
+fn retain_journals_dry_run_on_empty_venue_roots_is_a_noop() {
+    let root = TestDir::new();
+    let archive = root.join("archive");
+    let cursors = root.join("cursors");
+    let venue = root.join("okx-feed");
+    let lock = root.join("rotate.lock");
+    fs::create_dir(&archive).unwrap();
+    fs::create_dir(&cursors).unwrap();
+    fs::create_dir(&venue).unwrap();
+    let mut args = retain_journals_args(&archive, &cursors, &venue);
+    args.extend([
+        "--rotate-lock".to_owned(),
+        lock.display().to_string(),
+        "--dry-run".to_owned(),
+    ]);
+
+    let output = lifecycle(&refs(&args));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(output.stderr.is_empty());
+    let line = stdout(&output);
+    assert!(line.starts_with("operation=retain-journals dry_run=true examined_trees=0 "));
+    assert!(line.contains(" deleted_trees=0 deleted_bytes=0 would_delete_trees=0 "));
     assert!(!archive.join(".feed-parquet-inventory.jsonl").exists());
 }
