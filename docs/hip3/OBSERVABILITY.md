@@ -18,7 +18,10 @@ these variables. The listener serves:
 - `GET /metrics` — Prometheus text exposition (`200`)
 - `GET /healthz` — liveness (`200` while the HTTP server is running)
 - `GET /readyz` — readiness (`200` only after startup, metadata, and
-  subscription gates converge; otherwise `503`)
+  subscription gates converge; otherwise `503`). Historical ClickHouse
+  journal catchup does **not** block readiness by default
+  (`HL_CLICKHOUSE_CATCHUP_BLOCKS_READY=false`). Set that env to `true` only
+  when a deployment must wait for backlog drain before advertising ready.
 
 Unknown paths return `404`. Responses contain no websocket URLs, credentials, or
 private order data. A reverse proxy or Kubernetes `Service` can provide network
@@ -52,6 +55,8 @@ All metrics use the `hip3_feed_` prefix and have no market or credential labels:
 | `ready` | gauge | `1` when `/readyz` is successful |
 | `metadata_ready` | gauge | Initial/last metadata discovery succeeded |
 | `subscriptions_ready` | gauge | All desired subscriptions have acknowledgements |
+| `clickhouse_catchup_complete` | gauge | `1` when background journal→CH catchup finished (or was not needed) |
+| `clickhouse_catchup_failed` | gauge | `1` when background catchup failed |
 | `health_snapshot` | gauge | Synchronous feed health evaluator result (`1` healthy) |
 
 ### Filtering versus failure

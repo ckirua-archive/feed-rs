@@ -209,9 +209,15 @@ curl --fail --silent --show-error http://127.0.0.1:6003/metrics
 `/healthz` indicates that the process is alive. `/readyz` remains unsuccessful
 during startup and becomes successful only when the feed's metadata and
 subscription state satisfy its readiness checks; use it for local service
-validation, not as proof that every downstream consumer is healthy. Metrics
-and structured lifecycle/failure logs are described in
-`docs/OBSERVABILITY.md`.
+validation, not as proof that every downstream consumer is healthy. Historical
+ClickHouse journal catchup runs in the background and does **not** gate
+`/readyz` unless `HL_CLICKHOUSE_CATCHUP_BLOCKS_READY=true`. On restart, if the
+live journal exceeds `HL_JOURNAL_ROTATE_THRESHOLD_BYTES` (default 512MiB) and
+the ClickHouse cursor is far behind, the process auto-rotates day dirs into
+`/var/lib/hip3-feed/journal-archive-YYYYMMDD/` and truncates
+`journal_checkpoints`. Operators / Lane D can also run `hip3-journal-rotate`.
+Metrics and structured lifecycle/failure logs are described in
+`docs/hip3/OBSERVABILITY.md`.
 
 Check that the journal is writable by the service account and that the host
 filesystem remains protected:

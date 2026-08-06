@@ -1,11 +1,14 @@
 use hip3_clickhouse::{ClickHouseConfig, ClickHouseConfigError, ClickHouseError, ClickHouseWriter};
 use hip3_feed::{
-    allow_non_loopback_bind, is_loopback_bind_host, normalize_frame, sanitize_ws_frame,
-    tcp_max_read_frame_bytes, tcp_max_write_frame_bytes, ClientError, ConnectionAdmission,
-    EventTimestamps, FanoutError, FeedConfig, FeedEventFanout, FeedHealthMonitor, FeedMetrics,
-    FeedRuntime, FeedRuntimeError, HealthObservation, HealthSnapshot, HealthThresholds,
-    JournalEnqueueResult, JournalSink, MarketTimestamps, MetadataDiscovery, MetadataError,
-    NormalizeError, Normalized, ReadinessState, SinkEnqueueOutcome, UnhealthyReason,
+    allow_non_loopback_bind, catchup_ready_reason, is_loopback_bind_host, journal_cursor_far_behind,
+    journal_dir_bytes, live_pipeline_ready, load_stream_checkpoints, normalize_frame,
+    rotate_journal_and_reset_checkpoints, sanitize_ws_frame, should_auto_rotate,
+    tcp_max_read_frame_bytes, tcp_max_write_frame_bytes, CatchupConfig, CatchupStatus, ClientError,
+    ConnectionAdmission, EventTimestamps, FanoutError, FeedConfig, FeedEventFanout,
+    FeedHealthMonitor, FeedMetrics, FeedRuntime, FeedRuntimeError, HealthObservation,
+    HealthSnapshot, HealthThresholds, JournalEnqueueResult, JournalRotateError, JournalSink,
+    MarketTimestamps, MetadataDiscovery, MetadataError, NormalizeError, Normalized, ReadinessState,
+    SinkEnqueueOutcome, UnhealthyReason,
 };
 use hip3_feed_ws::{
     encode_subscription_request, LiveWebSocketConfig, LiveWebSocketEvent, LiveWebSocketRunner,
@@ -48,6 +51,8 @@ enum StartupError {
     Runtime(#[from] FeedRuntimeError),
     #[error("journal writer startup failed: {0}")]
     Journal(#[from] JournalError),
+    #[error("journal rotate failed: {0}")]
+    JournalRotate(#[from] JournalRotateError),
     #[error("TCP listener startup failed: {0}")]
     Io(#[from] io::Error),
     #[error("feed runtime failed: {0}")]
@@ -165,10 +170,12 @@ struct ObservabilityState {
     health_publication: Arc<HealthPublication>,
     authoritative_persistence_failures: Arc<AtomicU64>,
     clickhouse_retries_observed: Arc<AtomicU64>,
+    catchup_blocks_ready: bool,
+    catchup: Arc<CatchupStatus>,
 }
 
 impl ObservabilityState {
-    fn new() -> Self {
+    fn new(catchup: CatchupConfig, catchup_status: Arc<CatchupStatus>) -> Self {
         Self {
             metrics: FeedMetrics::new(),
             readiness: Arc::new(RwLock::new(ReadinessState::default())),
@@ -176,6 +183,8 @@ impl ObservabilityState {
             health_publication: Arc::new(HealthPublication::new()),
             authoritative_persistence_failures: Arc::new(AtomicU64::new(0)),
             clickhouse_retries_observed: Arc::new(AtomicU64::new(0)),
+            catchup_blocks_ready: catchup.catchup_blocks_ready,
+            catchup: catchup_status,
         }
     }
 
@@ -421,12 +430,23 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
         "/metrics" => {
             let readiness = state.readiness.read().await.clone();
             let health = state.health.read().await;
+            let catchup_complete = state.catchup.is_complete();
+            let catchup_failed = state.catchup.is_failed();
+            let ready = live_pipeline_ready(
+                readiness.ready(),
+                persistence_snapshot_ready(health.as_ref()),
+                state.catchup_blocks_ready,
+                catchup_complete,
+                catchup_failed,
+            );
             let mut body = state.metrics.render_prometheus("hip3_feed");
             body.push_str(&format!(
-                "# TYPE hip3_feed_liveness gauge\nhip3_feed_liveness 1\n# TYPE hip3_feed_ready gauge\nhip3_feed_ready {}\n# TYPE hip3_feed_metadata_ready gauge\nhip3_feed_metadata_ready {}\n# TYPE hip3_feed_subscriptions_ready gauge\nhip3_feed_subscriptions_ready {}\n",
-                u8::from(readiness.ready()),
+                "# TYPE hip3_feed_liveness gauge\nhip3_feed_liveness 1\n# TYPE hip3_feed_ready gauge\nhip3_feed_ready {}\n# TYPE hip3_feed_metadata_ready gauge\nhip3_feed_metadata_ready {}\n# TYPE hip3_feed_subscriptions_ready gauge\nhip3_feed_subscriptions_ready {}\n# TYPE hip3_feed_clickhouse_catchup_complete gauge\nhip3_feed_clickhouse_catchup_complete {}\n# TYPE hip3_feed_clickhouse_catchup_failed gauge\nhip3_feed_clickhouse_catchup_failed {}\n",
+                u8::from(ready),
                 u8::from(readiness.metadata_ready),
                 u8::from(readiness.subscriptions_ready),
+                u8::from(catchup_complete),
+                u8::from(catchup_failed),
             ));
             if let Some(snapshot) = health.as_ref() {
                 body.push_str(&format!(
@@ -445,10 +465,23 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
             let readiness = state.readiness.read().await.clone();
             let health = state.health.read().await;
             let persistence_ready = persistence_snapshot_ready(health.as_ref());
-            let ready = readiness.ready() && persistence_ready;
+            let catchup_complete = state.catchup.is_complete();
+            let catchup_failed = state.catchup.is_failed();
+            let ready = live_pipeline_ready(
+                readiness.ready(),
+                persistence_ready,
+                state.catchup_blocks_ready,
+                catchup_complete,
+                catchup_failed,
+            );
             let mut reasons = readiness.reasons();
             if !persistence_ready {
                 reasons.push("persistence");
+            }
+            if let Some(reason) =
+                catchup_ready_reason(state.catchup_blocks_ready, catchup_complete, catchup_failed)
+            {
+                reasons.push(reason);
             }
             let body = json!({
                 "status": if ready {"ready"} else {"not_ready"},
@@ -456,6 +489,8 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
                 "metadata_ready": readiness.metadata_ready,
                 "subscriptions_ready": readiness.subscriptions_ready,
                 "persistence_ready": persistence_ready,
+                "clickhouse_catchup_complete": catchup_complete,
+                "clickhouse_catchup_blocks_ready": state.catchup_blocks_ready,
                 "reasons": reasons,
                 "last_error": readiness.last_error,
                 "health_snapshot": health.as_ref().map(|snapshot| snapshot.healthy),
@@ -502,6 +537,14 @@ async fn main() {
 
 async fn run() -> Result<(), StartupError> {
     let config = FeedConfig::from_env()?;
+    let catchup_config = CatchupConfig::from_env()?;
+    let will_background_catchup = config.journal_dir.is_some()
+        && env::var_os("CLICKHOUSE_HOST").is_some();
+    let catchup_status = if will_background_catchup {
+        CatchupStatus::new_pending()
+    } else {
+        CatchupStatus::new_complete()
+    };
     if allow_non_loopback_bind()
         && (!is_loopback_bind_host(&config.listen_host)
             || !is_loopback_bind_host(
@@ -519,7 +562,7 @@ async fn run() -> Result<(), StartupError> {
             }),
         );
     }
-    let observability = ObservabilityState::new();
+    let observability = ObservabilityState::new(catchup_config.clone(), Arc::clone(&catchup_status));
     let health_addr = health_bind_addr()?;
     let health_listener = TcpListener::bind(health_addr).await?;
     let health_admission = ConnectionAdmission::new(hip3_feed::health_max_connections());
@@ -536,6 +579,9 @@ async fn run() -> Result<(), StartupError> {
             "tcp_max_write_frame_bytes": tcp_max_write_frame_bytes(),
             "feed_max_connections": hip3_feed::feed_max_connections(),
             "health_max_connections": hip3_feed::health_max_connections(),
+            "clickhouse_catchup_blocks_ready": catchup_config.catchup_blocks_ready,
+            "journal_auto_rotate": catchup_config.auto_rotate,
+            "journal_rotate_threshold_bytes": catchup_config.rotate_threshold_bytes,
         }),
     );
     let (health_shutdown_tx, health_shutdown_rx) = oneshot::channel();
@@ -564,6 +610,50 @@ async fn run() -> Result<(), StartupError> {
         runtime.core().desired_subscriptions().len()
     );
 
+    let clickhouse_config = ClickHouseConfig::from_env()?;
+
+    // Auto-rotate oversized live journals off the hot path before opening the
+    // writer, matching the manual ops fix used when CH catchup blocked live WS.
+    if catchup_config.auto_rotate {
+        if let (Some(root), Some(ch_config)) = (config.journal_dir.as_ref(), clickhouse_config.as_ref())
+        {
+            let bytes = journal_dir_bytes(root).unwrap_or(0);
+            if bytes >= catchup_config.rotate_threshold_bytes {
+                let checkpoints = load_stream_checkpoints(ch_config)
+                    .await
+                    .unwrap_or_else(|_| {
+                        StreamId::ALL
+                            .into_iter()
+                            .map(|stream| (stream, None))
+                            .collect()
+                    });
+                let far_behind = journal_cursor_far_behind(
+                    root,
+                    &checkpoints,
+                    catchup_config.far_behind_bytes,
+                );
+                if should_auto_rotate(bytes, catchup_config.rotate_threshold_bytes, far_behind) {
+                    let outcome =
+                        rotate_journal_and_reset_checkpoints(root, Some(ch_config)).await?;
+                    structured_log(
+                        "warn",
+                        "journal_auto_rotated",
+                        json!({
+                            "journal_dir": root.display().to_string(),
+                            "archive": outcome.archive_path.display().to_string(),
+                            "bytes_moved": outcome.bytes_moved,
+                            "entries_moved": outcome.entries_moved,
+                            "checkpoints_reset": outcome.checkpoints_reset,
+                        }),
+                    );
+                    eprintln!(
+                        "hip3-feed: auto-rotated oversized journal ({bytes} bytes) to {}",
+                        outcome.archive_path.display()
+                    );
+                }
+            }
+        }
+    }
 
     let journal_writer = if let Some(root) = config.journal_dir.as_ref() {
         let writer = JournalWriter::open_with_config(
@@ -584,7 +674,7 @@ async fn run() -> Result<(), StartupError> {
         None
     };
 
-    let clickhouse_writer = if let Some(clickhouse_config) = ClickHouseConfig::from_env()? {
+    let clickhouse_writer = if let Some(clickhouse_config) = clickhouse_config {
         let writer = Arc::new(ClickHouseWriter::connect(clickhouse_config).await?);
         writer
             .sync_instruments_from_metadata(&snapshot.database_symbols, now_ms())
@@ -596,19 +686,38 @@ async fn run() -> Result<(), StartupError> {
         None
     };
 
-    if let (Some(root), Some(writer)) = (config.journal_dir.as_ref(), clickhouse_writer.as_ref()) {
+    // Historical ClickHouse projection runs in the background so WS + journal
+    // start immediately. /readyz ignores catchup unless catchup_blocks_ready.
+    let mut catchup_task = None;
+    if let (Some(root), Some(writer)) = (config.journal_dir.clone(), clickhouse_writer.clone()) {
         if let Some(journal) = journal_writer.as_ref() {
-            // Include frames accepted by the journal writer before replay
-            // begins, while retaining the journal's bounded queue semantics.
             journal.sync().await?;
         }
-        for stream in StreamId::ALL {
-            let outcome = writer.replay_journal(root, stream).await?;
-            eprintln!(
-                "hip3-feed: replayed ClickHouse stream {:?} (accepted={} rejected={} checkpoint_advanced={})",
-                stream, outcome.accepted, outcome.rejected, outcome.checkpoint_advanced
-            );
-        }
+        let catchup_for_task = Arc::clone(&catchup_status);
+        catchup_task = Some(tokio::spawn(async move {
+            for stream in StreamId::ALL {
+                match writer.replay_journal(&root, stream).await {
+                    Ok(outcome) => {
+                        eprintln!(
+                            "hip3-feed: background ClickHouse catchup stream {:?} (accepted={} rejected={} checkpoint_advanced={})",
+                            stream, outcome.accepted, outcome.rejected, outcome.checkpoint_advanced
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "hip3-feed: background ClickHouse catchup failed for stream {:?}: {error}",
+                            stream
+                        );
+                        catchup_for_task.mark_failed(error.to_string());
+                        return;
+                    }
+                }
+            }
+            catchup_for_task.mark_complete();
+            eprintln!("hip3-feed: background ClickHouse catchup complete");
+        }));
+    } else {
+        catchup_status.mark_complete();
     }
 
     let mut sinks: Vec<Arc<dyn JournalSink>> = Vec::new();
@@ -680,6 +789,15 @@ async fn run() -> Result<(), StartupError> {
         Ok(Ok(())) => {}
         Ok(Err(error)) => eprintln!("hip3-feed: TCP server stopped: {error}"),
         Err(error) => eprintln!("hip3-feed: TCP server task failed: {error}"),
+    }
+
+    if let Some(task) = catchup_task.take() {
+        task.abort();
+        match task.await {
+            Ok(()) => {}
+            Err(error) if error.is_cancelled() => {}
+            Err(error) => eprintln!("hip3-feed: background catchup task failed: {error}"),
+        }
     }
 
     runtime.set_journal_sink(None);
@@ -2298,15 +2416,20 @@ mod health_publication_tests {
 #[cfg(test)]
 mod observability_endpoint_tests {
     use super::{serve_observability, ObservabilityState};
-    use hip3_feed::{FeedHealthMonitor, HealthObservation};
+    use hip3_feed::{CatchupConfig, CatchupStatus, FeedHealthMonitor, HealthObservation};
+    use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    fn test_state() -> ObservabilityState {
+        ObservabilityState::new(CatchupConfig::default(), CatchupStatus::new_complete())
+    }
 
     #[tokio::test]
     async fn readiness_and_metrics_endpoints_are_http_safe() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let state = ObservabilityState::new();
+        let state = test_state();
         {
             let mut readiness = state.readiness.write().await;
             readiness.startup_complete = true;
@@ -2330,13 +2453,77 @@ mod observability_endpoint_tests {
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.contains("\"status\":\"ready\""));
         assert!(response.contains("\"persistence_ready\":true"));
+        assert!(response.contains("\"clickhouse_catchup_blocks_ready\":false"));
+    }
+
+    #[tokio::test]
+    async fn large_backlog_catchup_disabled_ready_once_subscriptions_ack() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        // Catchup still draining (incomplete) but blocks_ready=false ⇒ ready.
+        let catchup = CatchupStatus::new_pending();
+        let state = ObservabilityState::new(CatchupConfig::default(), Arc::clone(&catchup));
+        {
+            let mut readiness = state.readiness.write().await;
+            readiness.startup_complete = true;
+            readiness.metadata_ready = true;
+            readiness.subscriptions_ready = true;
+        }
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve_observability(stream, state).await.unwrap();
+        });
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        task.await.unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "catchup backlog must not block ready when catchup_blocks_ready=false: {response}"
+        );
+        assert!(response.contains("\"status\":\"ready\""));
+        assert!(response.contains("\"clickhouse_catchup_complete\":false"));
+    }
+
+    #[tokio::test]
+    async fn catchup_blocks_ready_waits_for_catchup_completion() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut catchup_config = CatchupConfig::default();
+        catchup_config.catchup_blocks_ready = true;
+        let state = ObservabilityState::new(catchup_config, CatchupStatus::new_pending());
+        {
+            let mut readiness = state.readiness.write().await;
+            readiness.startup_complete = true;
+            readiness.metadata_ready = true;
+            readiness.subscriptions_ready = true;
+        }
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve_observability(stream, state).await.unwrap();
+        });
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        task.await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 503 Service Unavailable"));
+        assert!(response.contains("\"clickhouse_catchup\""));
+        assert!(response.contains("\"status\":\"not_ready\""));
     }
 
     #[tokio::test]
     async fn readiness_rejects_authoritative_persistence_failure() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let state = ObservabilityState::new();
+        let state = test_state();
         {
             let mut readiness = state.readiness.write().await;
             readiness.startup_complete = true;
