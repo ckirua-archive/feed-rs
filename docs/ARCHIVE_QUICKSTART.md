@@ -117,6 +117,36 @@ feed-archive okx \
   --metrics-file /var/lib/feed-archive/feed-parquet-okx-run.prom
 ```
 
+### Binance
+
+```sh
+feed-archive binance \
+  --journal /var/lib/binance-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-binance-run.prom
+```
+
+### Bybit
+
+```sh
+feed-archive bybit \
+  --journal /var/lib/bybit-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-bybit-run.prom
+```
+
+### Lighter
+
+```sh
+feed-archive lighter \
+  --journal /var/lib/lighter-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-lighter-run.prom
+```
+
 A successful caught-up run printing `committed 0 rows` is normal. Rerunning the
 same command is idempotent. HIP-3 and Deribit can process one stream with
 `--stream NAME`; normally omit it to process all streams.
@@ -219,7 +249,7 @@ sync to an accidentally changed destination.
 
 ## 3. Publish archive-capacity metrics
 
-Capacity metrics belong in one shared file. Run metrics remain in the four
+Capacity metrics belong in one shared file. Run metrics remain in the seven
 per-venue files shown above.
 
 ```sh

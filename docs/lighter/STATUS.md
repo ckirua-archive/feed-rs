@@ -11,6 +11,7 @@ pattern: `lighter-types`, `lighter-feed-ws`, `lighter-feed`.
   **Max safe single-connection default until multi-connection sharding exists.**
   Live deploy at 200 crash-looped with websocket `code=30009 Too Many Websocket
   Messages!`; production rolled back to 50 and recovered.
+- Persistence (prod): queue `32768`, batch `512`, ready percent `95`.
 - `LIGHTER_FEED_LIVE` defaults to `false`; the binary validates config and exits
   without opening any network transport unless it is exactly enabled.
 

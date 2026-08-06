@@ -64,9 +64,12 @@ Discovery is fail-closed and futures-first under one total cap:
 
 - `BINANCE_MAX_SYMBOLS=200` total across futures and spot.
 - Channels: **trades + bookTicker** for the full cap; **`@depth5@100ms`**
-  (five levels) on the top `BINANCE_DEPTH5_MAX_SYMBOLS` (default 20)
+  (five levels) on the top `BINANCE_DEPTH5_MAX_SYMBOLS` (default / prod **20**)
   majors-first markets within that cap. Full uncapped `@depth` remains out
   of scope.
+- Persistence (prod): `BINANCE_PERSISTENCE_QUEUE_CAPACITY=524288`,
+  batch `2048`, ready percent `95`;
+  `BINANCE_CLICKHOUSE_CATCHUP_BLOCKS_READY=false`.
 - `BINANCE_FEED_LIVE=false` by default; live mode is an explicit opt-in.
 - `BINANCE_CLICKHOUSE_ENABLED=false` by default; enabling requires
   `CLICKHOUSE_HOST`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` supplied

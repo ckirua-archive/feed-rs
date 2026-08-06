@@ -20,7 +20,7 @@ Build or install the `feed-archive` binary from the `feed-parquet` package, then
 invoke it as follows:
 
 ```text
-feed-archive <hip3|deribit|kraken|okx> \
+feed-archive <hip3|deribit|kraken|okx|binance|bybit|lighter> \
   --journal <path> \
   --archive <path> \
   --cursor-dir <path> \
@@ -32,22 +32,23 @@ feed-archive <hip3|deribit|kraken|okx> \
 ```
 
 All three paths are required. HIP3 and Deribit take a journal **root
-directory**; Kraken and OKX take a journal **file**. `--stream` is accepted only
-for HIP3 and Deribit. Omitting it processes every stream in that venue's
-`JournalSource::ALL`, in source order. The command repeatedly archives bounded
-batches until the captured complete tail is reached, prints the committed row
-total for each selected source, and exits. It does not wait for future events.
-When `--metrics-file PATH` is present, a successful run atomically writes a
-node-exporter textfile containing only this run's row, byte, duration,
-success-time, and source-lag values.
+directory**; Kraken, OKX, Binance, Bybit, and Lighter take a journal **file**.
+`--stream` is accepted only for HIP3 and Deribit. Omitting it processes every
+stream in that venue's `JournalSource::ALL`, in source order. The command
+repeatedly archives bounded batches until the captured complete tail is
+reached, prints the committed row total for each selected source, and exits. It
+does not wait for future events. When `--metrics-file PATH` is present, a
+successful run atomically writes a node-exporter textfile containing only this
+run's row, byte, duration, success-time, and source-lag values.
 
 Argument parsing rejects missing values, duplicate or unknown flags, unknown
 venues or streams, zero or overflowing positive integers, unsupported
-compression levels, and `--stream` on Kraken or OKX before opening the journal
-or archive. A metrics/inventory/data/filesystem error makes the run fail,
-including a metrics-write failure after Parquet work was committed. Parse/usage
-failures print the error and help to stderr and exit `2`; runtime failures print
-an error to stderr and exit `1`; help and a fully successful caught-up/no-op run
+compression levels, and `--stream` on file-backed venues (kraken/okx/binance/
+bybit/lighter) before opening the journal or archive. A
+metrics/inventory/data/filesystem error makes the run fail, including a
+metrics-write failure after Parquet work was committed. Parse/usage failures
+print the error and help to stderr and exit `2`; runtime failures print an
+error to stderr and exit `1`; help and a fully successful caught-up/no-op run
 exit `0`. Rerun the same command: publication and cursors are idempotent.
 
 Defaults and tuning controls are:
@@ -93,6 +94,25 @@ feed-archive okx \
   --archive /var/lib/feed-archive/archive \
   --cursor-dir /var/lib/feed-archive/cursors \
   --metrics-file /var/lib/feed-archive/feed-parquet-okx-run.prom
+
+# Binance / Bybit / Lighter: framed MessagePack journal files
+feed-archive binance \
+  --journal /var/lib/binance-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-binance-run.prom
+
+feed-archive bybit \
+  --journal /var/lib/bybit-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-bybit-run.prom
+
+feed-archive lighter \
+  --journal /var/lib/lighter-feed/journal/events.journal \
+  --archive /var/lib/feed-archive/archive \
+  --cursor-dir /var/lib/feed-archive/cursors \
+  --metrics-file /var/lib/feed-archive/feed-parquet-lighter-run.prom
 ```
 
 To run only one HIP3 or Deribit stream, add `--stream NAME`. HIP3 accepts
@@ -167,7 +187,7 @@ Every file has the same columns, in this order:
 | Column | Arrow type | Nullable | Meaning |
 |---|---|---:|---|
 | `event_id` | UTF-8 | no | Deterministic venue/journal event identifier. |
-| `venue` | UTF-8 | no | `hip3`, `deribit`, `kraken`, or `okx`. |
+| `venue` | UTF-8 | no | `hip3`, `deribit`, `kraken`, `okx`, `binance`, `bybit`, or `lighter`. |
 | `dataset` | UTF-8 | no | Venue adapter's logical event dataset; also used in the partition path. |
 | `symbol` | UTF-8 | no | Venue market key/symbol, or an empty string for events without a market. |
 | `received_at_ms` | unsigned 64-bit | no | Unix epoch milliseconds assigned on receipt; drives UTC partitioning. |
@@ -235,8 +255,8 @@ Each cursor is the position immediately **after** the last journal record whose
 entire Parquet batch was committed. It is canonical compact JSON containing
 `day` and `offset`, followed by one newline. HIP3 and Deribit use the UTC day
 number (days since the Unix epoch) of the dated journal segment plus the byte
-offset in that stream. Kraken and OKX use day `0` and an absolute byte offset
-in their undated journal file.
+offset in that stream. File-backed venues (Kraken, OKX, Binance, Bybit,
+Lighter) use day `0` and an absolute byte offset in their undated journal file.
 
 Cursor filenames under `--cursor-dir` are deterministic and venue-qualified:
 
@@ -262,6 +282,9 @@ deribit--feed-status.cursor.json
 
 kraken--journal.cursor.json
 okx--journal.cursor.json
+binance--journal.cursor.json
+bybit--journal.cursor.json
+lighter--journal.cursor.json
 ```
 
 A missing cursor starts that source at the beginning. An existing malformed,
@@ -298,11 +321,11 @@ separate, deliberate cleanup.
 
 ### Active journal caveat
 
-`feed-archive` reads only complete records visible in the source file. Kraken
-and OKX snapshot the file length for each adapter call; a truncated final frame
-or unterminated JSONL record is deferred. The dated HIP3/Deribit replay likewise
-does not acknowledge a torn final frame. A later one-shot invocation sees
-records completed or appended after that point.
+`feed-archive` reads only complete records visible in the source file.
+File-backed venues snapshot the file length for each adapter call; a truncated
+final frame or unterminated OKX JSONL record is deferred. The dated
+HIP3/Deribit replay likewise does not acknowledge a torn final frame. A later
+one-shot invocation sees records completed or appended after that point.
 
 The archiver does **not** flush or `fsync` the producer's active journal file.
 Visibility to the archiver is not proof that the active journal bytes had
@@ -310,13 +333,13 @@ already survived a host power loss at the instant they were read. Parquet parts
 and archive cursors use their own durability sequence, but operators requiring
 a frozen source boundary should archive a closed segment or first use the feed's
 clean shutdown/sync procedure. Never rotate, truncate, or rewrite an active
-Kraken/OKX journal underneath the archiver; their cursors are absolute byte
+file-backed journal underneath the archiver; their cursors are absolute byte
 offsets into an immutable prefix.
 
 ## Lifecycle command contract
 
 Build or install `feed-archive-lifecycle` from the `feed-parquet` package. It
-has four independent one-shot subcommands:
+has five independent one-shot subcommands:
 
 ```text
 feed-archive-lifecycle target-id \
@@ -611,8 +634,10 @@ Prometheus scrapes node exporter, not either one-shot binary. Standalone
 not emit `feed_parquet_run_*` or source-lag series. Each `feed-archive` service
 must write its run-only series to a distinct file such as
 `feed-parquet-hip3-run.prom`, `feed-parquet-deribit-run.prom`,
-`feed-parquet-kraken-run.prom`, or `feed-parquet-okx-run.prom`. Never write both
-producers, or two venues, to the same filename.
+`feed-parquet-kraken-run.prom`, `feed-parquet-okx-run.prom`,
+`feed-parquet-binance-run.prom`, `feed-parquet-bybit-run.prom`, or
+`feed-parquet-lighter-run.prom`. Never write both producers, or two venues, to
+the same filename.
 
 With `--history-days 7`, measured daily growth is the last seven inclusive UTC
 dates' inventory-published bytes minus locally deleted bytes, divided by seven.
@@ -635,8 +660,8 @@ Alert on filesystem usage $1-F/T$ at 70% (warning), 80% (high: retention start
 threshold/reserve exhausted), and 90% (critical), plus any
 `feed_parquet_inventory_invalid_state_count > 0`, increasing pending-upload
 bytes/parts, stale local publication or remote verification timestamps, nonzero
-one-shot exits, and unexpectedly low estimated days remaining. Treat hip3,
-deribit, kraken, and okx as four explicit expected
+one-shot exits, and unexpectedly low estimated days remaining. Treat all seven venues
+(hip3, deribit, kraken, okx, binance, bybit, lighter) as explicit expected
 `feed_parquet_run_success_timestamp_seconds{venue="..."}` series: absence of
 any one venue must alert, and the stale-run rule must also treat a disappeared
 venue series as stale. This fixed venue set keeps cardinality bounded. Capacity

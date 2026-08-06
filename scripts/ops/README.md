@@ -4,6 +4,9 @@ Host self-heal for LIVE public feeds: rate-limited `systemctl restart` on
 sustained `/readyz` failures or stale journals, plus a hip3 large-journal path
 that calls **Lane A's** rotate helper instead of restart loops.
 
+Operator entrypoint for the full seven-venue stack:
+[`docs/DEPLOY.md`](../../docs/DEPLOY.md).
+
 ## Units
 
 | Artifact | Role |
@@ -35,10 +38,21 @@ Hip3 special case: if `/readyz` is not ready **and** live journal bytes exceed
 `HIP3_ROTATE_JOURNAL_BYTES` (default 512MiB), call the rotate adapter **instead
 of** `systemctl restart`. Blind restart loops are explicitly avoided.
 
+## Rate limits (summary)
+
+| Limit | Default | Env |
+|-------|---------|-----|
+| Consecutive not-ready ticks before heal | 2 | `FEED_WATCHDOG_READY_STREAK` |
+| Journal mtime stale | 600s | `FEED_WATCHDOG_JOURNAL_STALE_SECS` |
+| Actions per unit per rolling hour | 3 | `FEED_WATCHDOG_MAX_ACTIONS_PER_HOUR` |
+| `/readyz` curl timeout | 3s | `FEED_WATCHDOG_CURL_TIMEOUT_SECS` |
+
+Production: `FEED_WATCHDOG_DRY_RUN=0`. Set `1` only for logging without
+`systemctl restart` (rotate adapter still dry-runs).
+
 ## Lane A rotate interface (contract)
 
-Lane A owns the real helper. Lane D only invokes it. Develop against this
-contract even if A merges first; D's adapter stubs the call path.
+Lane A owns the real helper. Lane D only invokes it.
 
 ### Discovery order
 
@@ -46,6 +60,9 @@ contract even if A merges first; D's adapter stubs the call path.
 2. `/opt/hip3/bin/hip3-journal-rotate` if executable
 3. Otherwise adapter exits `3` (helper missing) — heal **does not** fall back
    to restart when the large-journal path is selected
+
+Repo adapter (calls the helper above):
+`scripts/ops/hip3-journal-rotate.sh`.
 
 ### CLI
 

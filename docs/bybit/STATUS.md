@@ -45,6 +45,8 @@ and any trading. Bounded `orderbook.1` is subscribed for research TOB parity.
 | `BYBIT_FEED_LIVE` | `false` | Dry-run/config-only by default; live requires explicit opt-in. |
 | `BYBIT_MAX_SYMBOLS` | `200` | Cap across spot + linear combined. |
 | Channels | `publicTrade`, `tickers`, `orderbook.1` | Bounded TOB depth for the capped set; deeper books out of scope. |
+| `BYBIT_PERSISTENCE_QUEUE_CAPACITY` | `131072` | Stable live profile with orderbook.1 @ 200. |
+| `BYBIT_PERSISTENCE_BATCH_SIZE` | `2048` | Paired with the raised queue. |
 | `BYBIT_CLICKHOUSE_ENABLED` | `false` | Journal-first; ClickHouse fanout is opt-in. |
 
 ## Runtime layout

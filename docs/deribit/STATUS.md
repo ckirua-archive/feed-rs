@@ -39,6 +39,8 @@ Public Deribit BTC non-option market-data feed:
 - Health HTTP: `127.0.0.1:6104` (`/healthz`, `/readyz`, `/metrics`)
 - Journal: `/var/lib/deribit-feed/journal`
 - ClickHouse database: `deribit_btc`
+- `DERIBIT_CLICKHOUSE_CATCHUP_BLOCKS_READY=false` (prod): `/readyz` ignores
+  CH backlog drain; catchup runs in the background after WS+journal start.
 
 ## Validation baseline
 
