@@ -1,0 +1,42 @@
+[Unit]
+Description=Auto-heal LIVE feeds on sustained /readyz failure or stale journal
+Documentation=file:///opt/feed-rs/scripts/ops/README.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+EnvironmentFile=-/etc/feed-ops/feed-watchdog-heal.env
+StateDirectory=feed-watchdog-heal
+StateDirectoryMode=0750
+RuntimeDirectory=feed-watchdog-heal
+RuntimeDirectoryMode=0750
+ExecStart=/opt/feed-rs/scripts/ops/feed-watchdog-heal.sh
+TimeoutStartSec=2m
+
+# Needs systemctl restart on feed units and read access to journals /readyz.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+LimitCORE=0
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
