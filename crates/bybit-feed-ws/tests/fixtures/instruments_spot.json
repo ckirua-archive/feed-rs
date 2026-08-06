@@ -1,0 +1,36 @@
+{
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+    "category": "spot",
+    "nextPageCursor": "",
+    "list": [
+      {
+        "symbol": "BTCUSDT",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "USDT",
+        "marginTrading": "utaOnly"
+      },
+      {
+        "symbol": "SOLUSDT",
+        "status": "Trading",
+        "baseCoin": "SOL",
+        "quoteCoin": "USDT"
+      },
+      {
+        "symbol": "BTCEUR",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "EUR"
+      },
+      {
+        "symbol": "OLDUSDT",
+        "status": "Closed",
+        "baseCoin": "OLD",
+        "quoteCoin": "USDT"
+      }
+    ]
+  },
+  "time": 1700000000001
+}

@@ -1,0 +1,15 @@
+[package]
+name = "bybit-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+feed-journal = { path = "../feed-journal" }
+rmp-serde.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

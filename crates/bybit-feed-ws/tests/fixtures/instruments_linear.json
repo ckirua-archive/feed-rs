@@ -1,0 +1,52 @@
+{
+  "retCode": 0,
+  "retMsg": "OK",
+  "result": {
+    "category": "linear",
+    "nextPageCursor": "",
+    "list": [
+      {
+        "symbol": "BTCUSDT",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "USDT",
+        "launchTime": "1585526400000",
+        "priceScale": "2",
+        "fundingInterval": 480
+      },
+      {
+        "symbol": "ETHUSDT",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "ETH",
+        "quoteCoin": "USDT",
+        "launchTime": "1585526400000",
+        "priceScale": "2",
+        "fundingInterval": 480
+      },
+      {
+        "symbol": "BTC-26DEC25",
+        "contractType": "LinearFutures",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "USDT"
+      },
+      {
+        "symbol": "NEWUSDT",
+        "contractType": "LinearPerpetual",
+        "status": "PreLaunch",
+        "baseCoin": "NEW",
+        "quoteCoin": "USDT"
+      },
+      {
+        "symbol": "BTCPERP",
+        "contractType": "LinearPerpetual",
+        "status": "Trading",
+        "baseCoin": "BTC",
+        "quoteCoin": "USDC"
+      }
+    ]
+  },
+  "time": 1700000000000
+}

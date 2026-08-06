@@ -1,0 +1,17 @@
+{
+  "topic": "tickers.BTCUSDT",
+  "ts": 1700000000300,
+  "type": "snapshot",
+  "cs": 2588407389,
+  "data": {
+    "symbol": "BTCUSDT",
+    "lastPrice": "44002.00",
+    "highPrice24h": "44900.00",
+    "lowPrice24h": "43100.00",
+    "prevPrice24h": "43300.00",
+    "volume24h": "1234.5678",
+    "turnover24h": "54321000.99",
+    "price24hPcnt": "0.0162",
+    "usdIndexPrice": "44001.75"
+  }
+}

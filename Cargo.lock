@@ -715,6 +715,51 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "bybit-feed"
+version = "0.1.0"
+dependencies = [
+ "bybit-feed-ws",
+ "bybit-types",
+ "bytes",
+ "feed-clickhouse",
+ "feed-health",
+ "feed-journal",
+ "feed-tcp",
+ "reqwest",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
+name = "bybit-feed-ws"
+version = "0.1.0"
+dependencies = [
+ "bybit-types",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "bybit-types"
+version = "0.1.0"
+dependencies = [
+ "feed-journal",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "byteorder"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
