@@ -6,12 +6,15 @@ usage() {
   cat <<'USAGE'
 Usage: deribit-feed-reliability-smoke.sh [--help]
 
-Required opt-in:
-  RELIABILITY_AUTHORIZED=YES       Confirm this host may contact DERIBIT_INFO_URL/DERIBIT_FEED_WS_URL.
+Required opt-in (choose one mode):
+  RELIABILITY_AUTHORIZED=YES       Preserve the long reliability-smoke behavior.
+  PUBLIC_MARKET_DATA_CANARY_AUTHORIZED=yes
+                                   Authorize the common finite canary mode.
 
 Duration and command:
-  RELIABILITY_DURATION_SECS=14400  Runtime (default four hours; use 90 for a quick check).
-  DERIBIT_FEED_BINARY=/path/to/feed   Run this executable instead of cargo run.
+  RELIABILITY_DURATION_SECS=14400  Reliability runtime (default four hours).
+  CANARY_DURATION_SECS=30          Canary runtime (default 30 seconds).
+  DERIBIT_FEED_BINARY=/path/to/feed   Run this executable instead of building it.
   DERIBIT_FEED_BIN_ARGS='...'         Optional arguments for DERIBIT_FEED_BINARY.
 
 Checks and evidence:
@@ -19,11 +22,15 @@ Checks and evidence:
   RELIABILITY_MAX_REJECTS=0        Maximum rejected-subscription diagnostics (default zero).
   RELIABILITY_REGISTRY_MIN=5       Minimum complete registry size (operator override).
   RELIABILITY_REGISTRY_MAX=128     Maximum complete registry size (operator override).
-  RELIABILITY_LOG_DIR=...          Evidence directory (default ${TMPDIR:-/tmp}/deribit-feed-reliability).
+  RELIABILITY_LOG_DIR=...          Reliability evidence root.
+  CANARY_LOG_DIR=...               Canary evidence root (default below ${TMPDIR:-/tmp}).
   DERIBIT_FEED_PORT=6103           Loopback TCP MessagePack event/API port.
   DERIBIT_HEALTH_PORT=6104         Loopback HTTP observability port.
   RELIABILITY_STATS_INTERVAL_SECS=30
   RELIABILITY_STARTUP_TIMEOUT_SECS=180
+  RELIABILITY_SHUTDOWN_TIMEOUT_SECS=45
+  CANARY_STARTUP_TIMEOUT_SECS=120
+  CANARY_SHUTDOWN_TIMEOUT_SECS=45
 
 The harness performs public read-only metadata requests, starts the feed in live
 mode, polls /metrics and /readyz, and runs a TCP MessagePack client that
@@ -54,21 +61,42 @@ require_command grep
 require_command python3
 require_command setsid
 
-case ${RELIABILITY_AUTHORIZED:-} in
-  YES|yes|1) ;;
-  *)
-    echo "refusing external smoke: set RELIABILITY_AUTHORIZED=YES after confirming network authorization" >&2
+CANARY_MODE=0
+if [[ ${PUBLIC_MARKET_DATA_CANARY_AUTHORIZED+x} == x \
+      || ${CANARY_DURATION_SECS+x} == x \
+      || ${CANARY_STARTUP_TIMEOUT_SECS+x} == x \
+      || ${CANARY_SHUTDOWN_TIMEOUT_SECS+x} == x \
+      || ${CANARY_LOG_DIR+x} == x ]]; then
+  CANARY_MODE=1
+fi
+if (( CANARY_MODE )); then
+  if [[ ${PUBLIC_MARKET_DATA_CANARY_AUTHORIZED:-} != yes ]]; then
+    echo "refusing public market-data canary: set PUBLIC_MARKET_DATA_CANARY_AUTHORIZED=yes" >&2
     exit 2
-    ;;
-esac
-DURATION_SECS=${RELIABILITY_DURATION_SECS:-14400}
-STARTUP_TIMEOUT_SECS=${RELIABILITY_STARTUP_TIMEOUT_SECS:-180}
-STATS_INTERVAL_SECS=${RELIABILITY_STATS_INTERVAL_SECS:-30}
+  fi
+  DURATION_SECS=${CANARY_DURATION_SECS:-30}
+  STARTUP_TIMEOUT_SECS=${CANARY_STARTUP_TIMEOUT_SECS:-120}
+  SHUTDOWN_TIMEOUT_SECS=${CANARY_SHUTDOWN_TIMEOUT_SECS:-45}
+  STATS_INTERVAL_SECS=5
+  LOG_DIR=${CANARY_LOG_DIR:-${TMPDIR:-/tmp}/deribit-feed-canary}
+else
+  case ${RELIABILITY_AUTHORIZED:-} in
+    YES|yes|1) ;;
+    *)
+      echo "refusing external smoke: set RELIABILITY_AUTHORIZED=YES after confirming network authorization" >&2
+      exit 2
+      ;;
+  esac
+  DURATION_SECS=${RELIABILITY_DURATION_SECS:-14400}
+  STARTUP_TIMEOUT_SECS=${RELIABILITY_STARTUP_TIMEOUT_SECS:-180}
+  SHUTDOWN_TIMEOUT_SECS=${RELIABILITY_SHUTDOWN_TIMEOUT_SECS:-45}
+  STATS_INTERVAL_SECS=${RELIABILITY_STATS_INTERVAL_SECS:-30}
+  LOG_DIR=${RELIABILITY_LOG_DIR:-${TMPDIR:-/tmp}/deribit-feed-reliability}
+fi
 REQUIRE_RECONNECT=${RELIABILITY_REQUIRE_RECONNECT:-0}
 MAX_REJECTS=${RELIABILITY_MAX_REJECTS:-0}
 REGISTRY_MIN=${RELIABILITY_REGISTRY_MIN:-5}
 REGISTRY_MAX=${RELIABILITY_REGISTRY_MAX:-128}
-LOG_DIR=${RELIABILITY_LOG_DIR:-${TMPDIR:-/tmp}/deribit-feed-reliability}
 RUN_ID=$(date -u +%Y%m%dT%H%M%SZ)
 RUN_DIR=$LOG_DIR/$RUN_ID
 LOG_FILE=$RUN_DIR/feed.log
@@ -76,14 +104,19 @@ STATS_FILE=$RUN_DIR/stats.tsv
 READINESS_FILE=$RUN_DIR/readiness.jsonl
 TCP_FILE=$RUN_DIR/tcp-events.jsonl
 METADATA_FILE=$RUN_DIR/metadata-counts.json
-mkdir -p "$RUN_DIR"
+SHUTDOWN_FILE=$RUN_DIR/shutdown.tsv
+JOURNAL_SUMMARY_FILE=$RUN_DIR/journal-summary.json
+DERIBIT_JOURNAL_DIR=$RUN_DIR/journal
+mkdir -p "$DERIBIT_JOURNAL_DIR"
 
 is_uint() { [[ $1 =~ ^[0-9]+$ ]]; }
-for value_name in DURATION_SECS STARTUP_TIMEOUT_SECS STATS_INTERVAL_SECS MAX_REJECTS REGISTRY_MIN REGISTRY_MAX; do
+for value_name in DURATION_SECS STARTUP_TIMEOUT_SECS SHUTDOWN_TIMEOUT_SECS STATS_INTERVAL_SECS MAX_REJECTS REGISTRY_MIN REGISTRY_MAX; do
   is_uint "${!value_name}" || { echo "$value_name must be an integer" >&2; exit 2; }
 done
 [[ $REQUIRE_RECONNECT == 0 || $REQUIRE_RECONNECT == 1 ]] || { echo "RELIABILITY_REQUIRE_RECONNECT must be 0 or 1" >&2; exit 2; }
 [[ $DURATION_SECS -gt 0 ]] || { echo "duration must be greater than zero" >&2; exit 2; }
+[[ $STARTUP_TIMEOUT_SECS -gt 0 ]] || { echo "startup timeout must be greater than zero" >&2; exit 2; }
+[[ $SHUTDOWN_TIMEOUT_SECS -gt 0 ]] || { echo "shutdown timeout must be greater than zero" >&2; exit 2; }
 (( REGISTRY_MIN <= REGISTRY_MAX )) || { echo "RELIABILITY_REGISTRY_MIN must not exceed RELIABILITY_REGISTRY_MAX" >&2; exit 2; }
 
 DERIBIT_NETWORK=${DERIBIT_NETWORK:-mainnet}
@@ -95,7 +128,7 @@ DERIBIT_HEALTH_HOST=${DERIBIT_HEALTH_HOST:-127.0.0.1}
 DERIBIT_HEALTH_PORT=${DERIBIT_HEALTH_PORT:-6104}
 DERIBIT_META_REFRESH_SECS=${DERIBIT_META_REFRESH_SECS:-60}
 DERIBIT_FEED_LIVE=true
-export DERIBIT_NETWORK DERIBIT_INFO_URL DERIBIT_FEED_WS_URL DERIBIT_FEED_HOST DERIBIT_FEED_PORT DERIBIT_HEALTH_HOST DERIBIT_HEALTH_PORT DERIBIT_META_REFRESH_SECS DERIBIT_FEED_LIVE
+export DERIBIT_NETWORK DERIBIT_INFO_URL DERIBIT_FEED_WS_URL DERIBIT_FEED_HOST DERIBIT_FEED_PORT DERIBIT_HEALTH_HOST DERIBIT_HEALTH_PORT DERIBIT_META_REFRESH_SECS DERIBIT_FEED_LIVE DERIBIT_JOURNAL_DIR
 case $DERIBIT_HEALTH_HOST in ::1) HEALTH_URL="http://[$DERIBIT_HEALTH_HOST]:$DERIBIT_HEALTH_PORT" ;; *) HEALTH_URL="http://$DERIBIT_HEALTH_HOST:$DERIBIT_HEALTH_PORT" ;; esac
 
 case $DERIBIT_NETWORK in mainnet|testnet) ;; *) echo "DERIBIT_NETWORK must be mainnet or testnet" >&2; exit 2 ;; esac
@@ -113,19 +146,25 @@ if [[ $DERIBIT_INFO_URL == *'@'* || $DERIBIT_FEED_WS_URL == *'@'* ]]; then
 fi
 
 # This harness is deliberately incompatible with order/private-key configuration.
-for forbidden in DERIBIT_OMS_URL DERIBIT_OMS_HOST OMS_URL OMS_HOST PRIVATE_KEY API_SECRET HYPERLIQUID_PRIVATE_KEY; do
+for forbidden in DERIBIT_OMS_URL DERIBIT_OMS_HOST OMS_URL OMS_HOST PRIVATE_KEY API_SECRET API_PRIVATE_KEY DERIBIT_CLIENT_ID DERIBIT_CLIENT_SECRET DERIBIT_API_KEY DERIBIT_API_SECRET HYPERLIQUID_PRIVATE_KEY CLICKHOUSE_PASSWORD; do
   if [[ -n ${!forbidden:-} ]]; then
     echo "refusing smoke with prohibited credential/order variable: $forbidden" >&2
     exit 2
   fi
 done
+# ClickHouse is never part of this public-data canary. Removing the enable key
+# is sufficient for ClickHouseConfig::from_env() to return None.
+unset CLICKHOUSE_HOST
 
 if [[ -n ${DERIBIT_FEED_BINARY:-} ]]; then
   [[ -x $DERIBIT_FEED_BINARY ]] || { echo "DERIBIT_FEED_BINARY is not executable: $DERIBIT_FEED_BINARY" >&2; exit 2; }
   read -r -a FEED_CMD <<< "$DERIBIT_FEED_BINARY ${DERIBIT_FEED_BIN_ARGS:-}"
 else
   require_command cargo
-  FEED_CMD=(cargo run -p deribit-feed --bin deribit-feed)
+  cargo build -p deribit-feed --bin deribit-feed
+  DERIBIT_BUILT_BINARY=${CARGO_TARGET_DIR:-target}/debug/deribit-feed
+  [[ -x $DERIBIT_BUILT_BINARY ]] || { echo "built Deribit feed binary was not found at $DERIBIT_BUILT_BINARY" >&2; exit 2; }
+  FEED_CMD=("$DERIBIT_BUILT_BINARY")
 fi
 
 # Capture the three public snapshots used by MetadataDiscovery. These files
@@ -177,26 +216,43 @@ PY
 feed_pid=''
 stats_pid=''
 tcp_pid=''
+SHUTDOWN_FAILED=0
 stop_feed() {
   [[ -n ${FEED_PID:-} ]] || return 0
+  local outcome=already_exited
+  local wait_status=0
   if kill -0 "$FEED_PID" 2>/dev/null; then
+    outcome=sigint
     echo "sending graceful SIGINT to feed process group $FEED_PID"
     kill -INT -- "-$FEED_PID" 2>/dev/null || kill -INT "$FEED_PID" 2>/dev/null || true
-    for _ in $(seq 1 50); do
-      kill -0 "$FEED_PID" 2>/dev/null || break
+    local shutdown_deadline=$((SECONDS + SHUTDOWN_TIMEOUT_SECS))
+    while kill -0 "$FEED_PID" 2>/dev/null && (( SECONDS < shutdown_deadline )); do
       sleep 0.1
     done
     if kill -0 "$FEED_PID" 2>/dev/null; then
-      echo "feed did not stop after SIGINT; sending SIGTERM" >&2
+      outcome=timeout_sigterm
+      SHUTDOWN_FAILED=1
+      echo "feed did not stop after SIGINT within ${SHUTDOWN_TIMEOUT_SECS}s; sending SIGTERM" >&2
       kill -TERM -- "-$FEED_PID" 2>/dev/null || kill -TERM "$FEED_PID" 2>/dev/null || true
       sleep 1
     fi
     if kill -0 "$FEED_PID" 2>/dev/null; then
+      outcome=timeout_sigkill
+      SHUTDOWN_FAILED=1
       echo "feed did not stop after SIGTERM; sending SIGKILL" >&2
       kill -KILL -- "-$FEED_PID" 2>/dev/null || kill -KILL "$FEED_PID" 2>/dev/null || true
     fi
+  else
+    SHUTDOWN_FAILED=1
+    echo "feed exited before the harness requested graceful shutdown" >&2
   fi
-  wait "$FEED_PID" 2>/dev/null || true
+  if wait "$FEED_PID" 2>/dev/null; then
+    wait_status=0
+  else
+    wait_status=$?
+    SHUTDOWN_FAILED=1
+  fi
+  printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$outcome" "$wait_status" >> "$SHUTDOWN_FILE"
   FEED_PID=''
 }
 emergency_cleanup() {
@@ -204,7 +260,7 @@ emergency_cleanup() {
   trap - EXIT INT TERM
   [[ -n ${stats_pid:-} ]] && kill "$stats_pid" 2>/dev/null || true
   [[ -n ${tcp_pid:-} ]] && kill "$tcp_pid" 2>/dev/null || true
-  stop_feed
+  stop_feed || true
   exit "$status"
 }
 trap emergency_cleanup EXIT
@@ -214,6 +270,7 @@ trap 'exit 130' INT TERM
 : > "$STATS_FILE"
 : > "$READINESS_FILE"
 : > "$TCP_FILE"
+: > "$SHUTDOWN_FILE"
 echo "evidence directory: $RUN_DIR"
 # setsid gives cleanup an unambiguous process group containing cargo and the feed.
 setsid "${FEED_CMD[@]}" >"$LOG_FILE" 2>&1 &
@@ -283,7 +340,7 @@ poll_stats() {
        && ready_payload=$(curl --fail --silent --show-error --connect-timeout 2 --max-time 5 \
         "$HEALTH_URL/readyz"); then
       POLL_TS="$poll_ts" METRICS_PAYLOAD="$metrics_payload" READY_PAYLOAD="$ready_payload" \
-        python3 - "$READINESS_FILE" "$STATS_FILE" <<'PY' || printf '{"ts_utc":"%s","error":"invalid_http_payload"}\n' "$POLL_TS" >> "$READINESS_FILE"
+        python3 - "$READINESS_FILE" "$STATS_FILE" <<'PY' || printf '{"ts_utc":"%s","error":"invalid_http_payload"}\n' "$poll_ts" >> "$READINESS_FILE"
 import json, os, sys
 
 metrics = {}
@@ -297,8 +354,24 @@ for line in os.environ["METRICS_PAYLOAD"].splitlines():
         except ValueError:
             pass
 ready = json.loads(os.environ["READY_PAYLOAD"])
+def required_metric(name):
+    full_name = "deribit_feed_" + name
+    if full_name not in metrics:
+        raise RuntimeError(f"required metric is missing: {full_name}")
+    return metrics[full_name]
 def metric(name):
     return metrics.get("deribit_feed_" + name, 0)
+bounded = {
+    "ingest_queue_len": required_metric("ingest_queue_len"),
+    "ingest_queue_capacity": required_metric("ingest_queue_capacity"),
+    "journal_queue_len": required_metric("journal_queue_len"),
+    "journal_queue_capacity": required_metric("journal_queue_capacity"),
+    "persistence_accepted_total": required_metric("persistence_accepted_total"),
+    "persistence_backpressure_total": required_metric("persistence_backpressure_total"),
+    "persistence_errors_total": required_metric("persistence_errors_total"),
+    "receive_to_publish_latency_ms": required_metric("receive_to_publish_latency_ms"),
+    "max_receive_to_publish_latency_ms": required_metric("max_receive_to_publish_latency_ms"),
+}
 record = {
     "ts_utc": os.environ["POLL_TS"],
     "status": ready.get("status"),
@@ -307,7 +380,11 @@ record = {
     "reasons": ready.get("reasons"),
     "unknown_symbols_total": metric("unknown_symbols_total"),
     "filtered_events_total": metric("filtered_events_total"),
+    "normalized_events_total": required_metric("normalized_events_total"),
+    "journal_queue_drops_total": required_metric("journal_queue_drops_total"),
+    "journal_writes_total": required_metric("journal_writes_total"),
     "ready_metric": metric("ready"),
+    **bounded,
 }
 with open(sys.argv[1], "a", encoding="utf-8") as output:
     output.write(json.dumps(record, sort_keys=True) + "\n")
@@ -318,12 +395,12 @@ if ready.get("status") != "ready":
 symbols = 1 if ready.get("metadata_ready") else 0
 active_symbols = symbols
 subscriptions = 0
-events = metric("normalized_events_total")
+events = record["normalized_events_total"]
 dropped_events = metric("fanout_drops_total")
 decode_errors = metric("malformed_payloads_total")
-persistence_accepted = metric("journal_writes_total")
-persistence_dropped = metric("journal_queue_drops_total")
-persistence_failed = 0
+persistence_accepted = record["persistence_accepted_total"]
+persistence_dropped = record["journal_queue_drops_total"]
+persistence_failed = record["persistence_errors_total"]
 with open(sys.argv[2], "a", encoding="utf-8") as output:
     output.write("{} {} {} {} {} {} {} {} {}\n".format(
         symbols, active_symbols, subscriptions, events, dropped_events, decode_errors,
@@ -457,15 +534,128 @@ kill "$stats_pid" 2>/dev/null || true
 wait "$stats_pid" 2>/dev/null || true
 stats_pid=''
 
+# Verify every generated journal file using the production framing limits and a
+# bounded structural MessagePack decoder. Clean shutdown must leave no partial
+# header or payload, and at least one complete named record must exist.
+python3 - "$DERIBIT_JOURNAL_DIR" "$JOURNAL_SUMMARY_FILE" <<'PY'
+import json, struct, sys
+from pathlib import Path
+
+root, summary_path = Path(sys.argv[1]), Path(sys.argv[2])
+maximum_frame = 64 * 1024 * 1024
+maximum_nodes = 2_000_000
+
+class Decoder:
+    def __init__(self, payload):
+        self.payload = memoryview(payload)
+        self.offset = 0
+        self.nodes = 0
+    def take(self, count):
+        end = self.offset + count
+        if end > len(self.payload):
+            raise ValueError("truncated MessagePack value")
+        value = self.payload[self.offset:end]
+        self.offset = end
+        return value
+    def number(self, count):
+        return int.from_bytes(self.take(count), "big")
+    def skip_many(self, count, depth):
+        if count > maximum_nodes:
+            raise ValueError(f"MessagePack container has {count} elements")
+        for _ in range(count):
+            self.skip(depth)
+    def skip(self, depth=0):
+        if depth > 128:
+            raise ValueError("MessagePack nesting exceeds 128")
+        self.nodes += 1
+        if self.nodes > maximum_nodes:
+            raise ValueError(f"MessagePack frame exceeds {maximum_nodes} values")
+        code = self.take(1)[0]
+        if code <= 0x7f or code >= 0xe0 or code in (0xc0, 0xc2, 0xc3):
+            return "scalar"
+        if 0xa0 <= code <= 0xbf:
+            self.take(code & 0x1f)
+            return "string"
+        if 0x90 <= code <= 0x9f:
+            self.skip_many(code & 0x0f, depth + 1)
+            return "array"
+        if 0x80 <= code <= 0x8f:
+            self.skip_many((code & 0x0f) * 2, depth + 1)
+            return "map"
+        fixed = {
+            0xca: 4, 0xcb: 8, 0xcc: 1, 0xcd: 2, 0xce: 4, 0xcf: 8,
+            0xd0: 1, 0xd1: 2, 0xd2: 4, 0xd3: 8,
+            0xd4: 2, 0xd5: 3, 0xd6: 5, 0xd7: 9, 0xd8: 17,
+        }
+        if code in fixed:
+            self.take(fixed[code])
+            return "scalar"
+        if code in (0xc4, 0xc5, 0xc6, 0xd9, 0xda, 0xdb):
+            width = {0xc4: 1, 0xc5: 2, 0xc6: 4, 0xd9: 1, 0xda: 2, 0xdb: 4}[code]
+            self.take(self.number(width))
+            return "string"
+        if code in (0xc7, 0xc8, 0xc9):
+            width = {0xc7: 1, 0xc8: 2, 0xc9: 4}[code]
+            self.take(self.number(width) + 1)
+            return "scalar"
+        if code in (0xdc, 0xdd):
+            count = self.number(2 if code == 0xdc else 4)
+            self.skip_many(count, depth + 1)
+            return "array"
+        if code in (0xde, 0xdf):
+            count = self.number(2 if code == 0xde else 4)
+            self.skip_many(count * 2, depth + 1)
+            return "map"
+        raise ValueError(f"unsupported MessagePack tag 0x{code:02x}")
+
+files = sorted(path for path in root.rglob("*.msgpack") if path.is_file())
+frames = total_bytes = 0
+nonempty_files = []
+for path in files:
+    file_frames = 0
+    with path.open("rb") as source:
+        while True:
+            header = source.read(4)
+            if not header:
+                break
+            if len(header) != 4:
+                raise SystemExit(f"{path}: incomplete journal frame header")
+            length = struct.unpack(">I", header)[0]
+            if length == 0 or length > maximum_frame:
+                raise SystemExit(f"{path}: impossible journal frame length {length}")
+            payload = source.read(length)
+            if len(payload) != length:
+                raise SystemExit(f"{path}: incomplete journal frame payload ({len(payload)}/{length})")
+            decoder = Decoder(payload)
+            try:
+                kind = decoder.skip()
+            except ValueError as error:
+                raise SystemExit(f"{path}: invalid MessagePack journal frame: {error}")
+            if kind != "map" or decoder.offset != len(payload):
+                raise SystemExit(f"{path}: journal frame is not one complete named MessagePack record")
+            file_frames += 1
+            frames += 1
+            total_bytes += 4 + length
+    if file_frames:
+        nonempty_files.append({"path": str(path.relative_to(root)), "frames": file_frames})
+if frames == 0:
+    raise SystemExit(f"{root}: journal contains no complete framed records")
+summary = {"journal_dir": str(root), "files": nonempty_files, "frames": frames, "framed_bytes": total_bytes}
+summary_path.write_text(json.dumps(summary, sort_keys=True) + "\n")
+print(f"JOURNAL_SUMMARY={summary_path}")
+PY
+
 # Analyze only observable evidence. Reconnect is intentionally opt-in because a
 # normal run need not lose its public socket; when observed, replay is mandatory.
-python3 - "$LOG_FILE" "$STATS_FILE" "$READINESS_FILE" "$METADATA_FILE" "$TCP_FILE" "$TCP_STATUS" "$REGISTRY_MIN" "$REGISTRY_MAX" "$REQUIRE_RECONNECT" "$MAX_REJECTS" "$DERIBIT_META_REFRESH_SECS" <<'PY'
+python3 - "$LOG_FILE" "$STATS_FILE" "$READINESS_FILE" "$METADATA_FILE" "$TCP_FILE" "$TCP_STATUS" "$REGISTRY_MIN" "$REGISTRY_MAX" "$REQUIRE_RECONNECT" "$MAX_REJECTS" "$DERIBIT_META_REFRESH_SECS" "$JOURNAL_SUMMARY_FILE" "$SHUTDOWN_FILE" "$SHUTDOWN_FAILED" <<'PY'
 import json, re, sys
 from pathlib import Path
 
 log_path, stats_path, readiness_path, metadata_path, tcp_path = map(Path, sys.argv[1:6])
 tcp_status, registry_min, registry_max = map(int, sys.argv[6:9])
 require_reconnect, max_rejects, refresh_secs = int(sys.argv[9]), int(sys.argv[10]), int(sys.argv[11])
+journal_summary_path, shutdown_path = Path(sys.argv[12]), Path(sys.argv[13])
+shutdown_failed = int(sys.argv[14])
 log = log_path.read_text(errors="replace")
 metadata = json.loads(metadata_path.read_text())
 failures = []
@@ -532,7 +722,17 @@ if readiness:
     check(not any("error" in row for row in readiness), "one or more /readyz or /metrics polls failed")
     check(all(row.get("status") == "ready" for row in readiness), "one or more recorded /readyz responses were not ready")
     check(all(row.get("unknown_symbols_total") == 0 for row in readiness), "unknown_symbols_total was non-zero in /metrics")
-
+    check(all(row.get("journal_queue_drops_total") == 0 for row in readiness), "journal_queue_drops_total was non-zero")
+    check(all(row.get("persistence_errors_total") == 0 for row in readiness), "persistence_errors_total was non-zero")
+    check(all(row.get("persistence_backpressure_total") == 0 for row in readiness), "authoritative persistence queue saturated")
+    check(all(row.get("ingest_queue_capacity", 0) > 0 for row in readiness), "ingest queue capacity was missing or zero")
+    check(all(row.get("ingest_queue_len", 0) < row.get("ingest_queue_capacity", 0) for row in readiness), "ingest queue reached capacity")
+    check(all(row.get("journal_queue_capacity", 0) > 0 for row in readiness), "journal queue capacity was missing or zero")
+    check(all(row.get("journal_queue_len", 0) < row.get("journal_queue_capacity", 0) for row in readiness), "authoritative journal queue reached capacity")
+    check(all(row.get("max_receive_to_publish_latency_ms", -1) >= row.get("receive_to_publish_latency_ms", 0) for row in readiness), "receive-to-publish latency maximum was inconsistent")
+    check(readiness[-1].get("normalized_events_total", 0) > 0, "normalized event metric reported no events")
+    check(readiness[-1].get("persistence_accepted_total", 0) > 0, "persistence accepted metric reported no events")
+    check(readiness[-1].get("journal_writes_total", 0) > 0, "journal writes metric reported no events")
 tcp_rows = []
 for line in tcp_path.read_text(errors="replace").splitlines():
     try:
@@ -547,6 +747,13 @@ journal_failures = count(r"journal sink enqueue failed|journal[^\n]*(?:drop|fail
 clickhouse_failures = count(r"clickhouse.*(?:persistence failed:|startup failed|enqueue failed|replay.*rejected=[1-9][0-9]*|dead.?letter|failed=[1-9][0-9]*|dropped=[1-9][0-9]*)", re.I)
 check(journal_failures == 0, f"{journal_failures} journal failure/drop diagnostics")
 check(clickhouse_failures == 0, f"{clickhouse_failures} ClickHouse failure/drop diagnostics")
+
+journal_summary = json.loads(journal_summary_path.read_text())
+check(journal_summary.get("frames", 0) > 0, "journal summary reported no complete frames")
+check(journal_summary.get("framed_bytes", 0) > 4, "journal summary reported no framed payload bytes")
+shutdown_rows = [line for line in shutdown_path.read_text(errors="replace").splitlines() if line]
+check(shutdown_failed == 0, "feed required forced termination or returned an unsuccessful status")
+check(len(shutdown_rows) == 1, f"expected one shutdown result, observed {len(shutdown_rows)}")
 
 valid = []
 for line in stats_path.read_text(errors="replace").splitlines():
@@ -575,9 +782,12 @@ print(f"RELIABILITY_STATS={stats_path}")
 print(f"READINESS_EVIDENCE={readiness_path}")
 print(f"METADATA_EVIDENCE={metadata_path}")
 print(f"TCP_EVIDENCE={tcp_path}")
+print(f"JOURNAL_EVIDENCE={journal_summary_path}")
+print(f"SHUTDOWN_EVIDENCE={shutdown_path}")
+print(f"EVIDENCE_DIRECTORY={log_path.parent}")
 print(f"registry_probe={probe_symbols} registry_runtime={runtime_symbols} desired_channels={expected[-1] if expected else 0}")
 print(f"initial_batches={dict(first)} rejects={rejects} unknown_diagnostics={unknowns} reconnects={reconnects} duplicate_indicators={duplicates}")
-print(f"journal_failure_indicators={journal_failures} clickhouse_failure_indicators={clickhouse_failures}")
+print(f"journal_frames={journal_summary.get('frames', 0)} journal_failure_indicators={journal_failures} clickhouse_failure_indicators={clickhouse_failures}")
 if failures:
     print("FAIL")
     for failure in failures:

@@ -32,6 +32,55 @@ ALTER TABLE `kraken_eu`.`feed_events`
     ADD COLUMN IF NOT EXISTS event_id String DEFAULT concat('journal-seq-', toString(sequence))
     AFTER sequence;
 
+CREATE TABLE IF NOT EXISTS `kraken_eu`.`trades`
+(
+    event_id String,
+    source_event_id String,
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    symbol LowCardinality(String),
+    trade_id String,
+    price String,
+    quantity String,
+    side LowCardinality(String)
+)
+ENGINE = ReplacingMergeTree()
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (event_id)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 365 DAY;
+
+CREATE TABLE IF NOT EXISTS `kraken_eu`.`book_snapshots`
+(
+    event_id String,
+    source_event_id String,
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    symbol LowCardinality(String),
+    sequence Nullable(UInt64),
+    book_kind LowCardinality(String),
+    bids_json String,
+    asks_json String
+)
+ENGINE = ReplacingMergeTree()
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (event_id)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 90 DAY;
+
+CREATE TABLE IF NOT EXISTS `kraken_eu`.`feed_status`
+(
+    event_id String,
+    source_event_id String,
+    received_at_ms UInt64,
+    exchange_ts_ms Nullable(UInt64),
+    symbol LowCardinality(String),
+    status LowCardinality(String),
+    detail String
+)
+ENGINE = ReplacingMergeTree()
+PARTITION BY toDate(toDateTime(received_at_ms / 1000))
+ORDER BY (event_id)
+TTL toDateTime(received_at_ms / 1000) + INTERVAL 30 DAY;
+
 CREATE TABLE IF NOT EXISTS `kraken_eu`.`instruments`
 (
     symbol_id UInt64,
@@ -50,3 +99,29 @@ CREATE TABLE IF NOT EXISTS `kraken_eu`.`instruments`
 )
 ENGINE = ReplacingMergeTree(observed_at_ms)
 ORDER BY (symbol_id, symbol);
+
+-- Ops parity with hip3/deribit. File cursors remain authoritative for
+-- kraken-feed projection; these tables mirror progress and poison batches.
+CREATE TABLE IF NOT EXISTS `kraken_eu`.`journal_checkpoints`
+(
+    stream LowCardinality(String),
+    day UInt32,
+    offset UInt64,
+    event_id String,
+    updated_at_ms UInt64
+)
+ENGINE = ReplacingMergeTree(updated_at_ms)
+ORDER BY stream;
+
+CREATE TABLE IF NOT EXISTS `kraken_eu`.`journal_dead_letters`
+(
+    event_id String,
+    stream LowCardinality(String),
+    day UInt32,
+    offset UInt64,
+    error String,
+    payload String,
+    failed_at_ms UInt64
+)
+ENGINE = MergeTree
+ORDER BY (stream, day, offset, event_id);

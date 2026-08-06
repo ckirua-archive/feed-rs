@@ -8,10 +8,10 @@ use crate::decode::{decode_frame, DecodeError, DecodedFrame};
 use futures_util::{SinkExt, StreamExt};
 use std::fmt;
 use std::time::Duration;
+use thiserror::Error;
 use tokio::net::TcpStream;
 use tokio::time::{sleep, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
-use thiserror::Error;
 
 const MAX_PRESERVED_INBOUND_FRAME_BYTES: usize = 16 * 1024;
 const TRUNCATION_SUFFIX: &str = "...[truncated]";
@@ -32,6 +32,23 @@ fn preserve_inbound_text(text: &str) -> String {
     preserved.push_str(TRUNCATION_SUFFIX);
     preserved
 }
+fn decode_inbound_text(
+    text: &str,
+    last_text: &mut Option<String>,
+) -> Result<DecodedFrame, DecodeError> {
+    match decode_frame(text) {
+        Ok(frame) => {
+            if frame.channel == "subscriptionResponse" {
+                *last_text = Some(preserve_inbound_text(text));
+            }
+            Ok(frame)
+        }
+        Err(error) => {
+            *last_text = Some(preserve_inbound_text(text));
+            Err(error)
+        }
+    }
+}
 
 pub const MAINNET_WS_URL: &str = "wss://api.hyperliquid.xyz/ws";
 pub const TESTNET_WS_URL: &str = "wss://api.hyperliquid-testnet.xyz/ws";
@@ -48,9 +65,15 @@ pub struct LiveWebSocketConfig {
 }
 
 impl LiveWebSocketConfig {
-    pub fn mainnet() -> Self { Self::with_url(MAINNET_WS_URL) }
-    pub fn testnet() -> Self { Self::with_url(TESTNET_WS_URL) }
-    pub fn url(url: impl Into<String>) -> Self { Self::with_url(url) }
+    pub fn mainnet() -> Self {
+        Self::with_url(MAINNET_WS_URL)
+    }
+    pub fn testnet() -> Self {
+        Self::with_url(TESTNET_WS_URL)
+    }
+    pub fn url(url: impl Into<String>) -> Self {
+        Self::with_url(url)
+    }
 
     fn with_url(url: impl Into<String>) -> Self {
         Self {
@@ -62,7 +85,9 @@ impl LiveWebSocketConfig {
 }
 
 impl Default for LiveWebSocketConfig {
-    fn default() -> Self { Self::mainnet() }
+    fn default() -> Self {
+        Self::mainnet()
+    }
 }
 
 #[derive(Debug, Error)]
@@ -105,7 +130,10 @@ pub struct LiveWebSocket {
 
 impl fmt::Debug for LiveWebSocket {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("LiveWebSocket").field("closed", &self.closed).finish_non_exhaustive()
+        formatter
+            .debug_struct("LiveWebSocket")
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
     }
 }
 
@@ -115,34 +143,58 @@ impl LiveWebSocket {
         let (socket, _) = connect_async(config.url.as_str())
             .await
             .map_err(|error| LiveWebSocketError::Connect(error.to_string()))?;
-        Ok(Self { socket, closed: false, last_text: None })
+        Ok(Self {
+            socket,
+            closed: false,
+            last_text: None,
+        })
     }
 
-    pub async fn connect_mainnet() -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::mainnet()).await }
-    pub async fn connect_testnet() -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::testnet()).await }
-    pub async fn connect_url(url: impl Into<String>) -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::url(url)).await }
+    pub async fn connect_mainnet() -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::mainnet()).await
+    }
+    pub async fn connect_testnet() -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::testnet()).await
+    }
+    pub async fn connect_url(url: impl Into<String>) -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::url(url)).await
+    }
 
-    pub fn is_closed(&self) -> bool { self.closed }
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
 
-    /// Take the raw text associated with the most recently received text event.
-    /// This is primarily used for subscription acknowledgements.
-    pub fn take_last_text(&mut self) -> Option<String> { self.last_text.take() }
+    /// Take bounded raw text from the most recent subscription response or
+    /// failed text-frame decode.
+    pub fn take_last_text(&mut self) -> Option<String> {
+        self.last_text.take()
+    }
 
     /// Send one already-encoded subscription or unsubscription request.
     pub async fn send_text(&mut self, text: impl Into<String>) -> Result<(), LiveWebSocketError> {
-        if self.closed { return Err(LiveWebSocketError::Closed); }
+        if self.closed {
+            return Err(LiveWebSocketError::Closed);
+        }
         self.socket
             .send(Message::text(text))
             .await
             .map_err(|error| LiveWebSocketError::Send(error.to_string()))
     }
 
-    pub async fn send_subscription(&mut self, request: impl Into<String>) -> Result<(), LiveWebSocketError> {
+    pub async fn send_subscription(
+        &mut self,
+        request: impl Into<String>,
+    ) -> Result<(), LiveWebSocketError> {
         self.send_text(request).await
     }
 
-    pub async fn send_ping(&mut self, payload: impl Into<Vec<u8>>) -> Result<(), LiveWebSocketError> {
-        if self.closed { return Err(LiveWebSocketError::Closed); }
+    pub async fn send_ping(
+        &mut self,
+        payload: impl Into<Vec<u8>>,
+    ) -> Result<(), LiveWebSocketError> {
+        if self.closed {
+            return Err(LiveWebSocketError::Closed);
+        }
         self.socket
             .send(Message::Ping(payload.into()))
             .await
@@ -150,7 +202,9 @@ impl LiveWebSocket {
     }
 
     pub async fn close(&mut self) -> Result<(), LiveWebSocketError> {
-        if self.closed { return Ok(()); }
+        if self.closed {
+            return Ok(());
+        }
         self.socket
             .send(Message::Close(None))
             .await
@@ -162,17 +216,18 @@ impl LiveWebSocket {
     /// Receive and decode the next inbound frame. `None` means the underlying
     /// stream ended without a protocol close frame.
     pub async fn next_event(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> {
-        if self.closed { return Ok(None); }
+        if self.closed {
+            return Ok(None);
+        }
         self.last_text = None;
         let Some(message) = self.socket.next().await else {
             self.closed = true;
             return Ok(None);
         };
         match message.map_err(|error| LiveWebSocketError::Receive(error.to_string()))? {
-            Message::Text(text) => {
-                self.last_text = Some(preserve_inbound_text(text.as_ref()));
-                Ok(Some(LiveWebSocketEvent::Frame(Box::new(decode_frame(text.as_ref())?))))
-            }
+            Message::Text(text) => Ok(Some(LiveWebSocketEvent::Frame(Box::new(
+                decode_inbound_text(text.as_ref(), &mut self.last_text)?,
+            )))),
             Message::Ping(payload) => {
                 self.socket
                     .send(Message::Pong(payload.clone()))
@@ -183,19 +238,32 @@ impl LiveWebSocket {
             Message::Pong(payload) => Ok(Some(LiveWebSocketEvent::Pong(payload.to_vec()))),
             Message::Close(frame) => {
                 self.closed = true;
-                let info = frame.map(|frame| CloseInfo {
-                    code: Some(u16::from(frame.code)),
-                    reason: Some(frame.reason.to_string()),
-                }).unwrap_or(CloseInfo { code: None, reason: None });
+                let info = frame
+                    .map(|frame| CloseInfo {
+                        code: Some(u16::from(frame.code)),
+                        reason: Some(frame.reason.to_string()),
+                    })
+                    .unwrap_or(CloseInfo {
+                        code: None,
+                        reason: None,
+                    });
                 Ok(Some(LiveWebSocketEvent::Close(info)))
             }
-            Message::Binary(_) => Err(LiveWebSocketError::Receive("unexpected binary websocket frame".to_owned())),
-            Message::Frame(_) => Err(LiveWebSocketError::Receive("unexpected raw websocket frame".to_owned())),
+            Message::Binary(_) => Err(LiveWebSocketError::Receive(
+                "unexpected binary websocket frame".to_owned(),
+            )),
+            Message::Frame(_) => Err(LiveWebSocketError::Receive(
+                "unexpected raw websocket frame".to_owned(),
+            )),
         }
     }
 
-    pub async fn next_frame(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> { self.next_event().await }
-    pub async fn recv(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> { self.next_event().await }
+    pub async fn next_frame(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> {
+        self.next_event().await
+    }
+    pub async fn recv(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> {
+        self.next_event().await
+    }
 }
 /// Maximum number of paced writes performed before the orchestrator polls for
 /// an inbound event. A value of one keeps initial subscription traffic from
@@ -239,7 +307,11 @@ impl SubscriptionRateLimiter {
             self.next_allowed = Some(now + self.request_min_interval);
             return Duration::ZERO;
         };
-        let wait = if now < next_allowed { next_allowed - now } else { Duration::ZERO };
+        let wait = if now < next_allowed {
+            next_allowed - now
+        } else {
+            Duration::ZERO
+        };
         self.next_allowed = Some(if now < next_allowed {
             next_allowed + self.request_min_interval
         } else {
@@ -257,7 +329,9 @@ impl SubscriptionRateLimiter {
 }
 
 impl Default for SubscriptionRateLimiter {
-    fn default() -> Self { Self::new(Duration::from_millis(50), 1) }
+    fn default() -> Self {
+        Self::new(Duration::from_millis(50), 1)
+    }
 }
 
 /// A small runner facade for orchestrators. It sends caller-provided requests,
@@ -270,15 +344,24 @@ pub struct LiveWebSocketRunner {
 
 impl fmt::Debug for LiveWebSocketRunner {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("LiveWebSocketRunner").field("websocket", &self.websocket).finish()
+        formatter
+            .debug_struct("LiveWebSocketRunner")
+            .field("websocket", &self.websocket)
+            .finish()
     }
 }
 impl LiveWebSocketRunner {
     pub fn new(websocket: LiveWebSocket) -> Self {
-        Self { websocket, request_limiter: SubscriptionRateLimiter::default() }
+        Self {
+            websocket,
+            request_limiter: SubscriptionRateLimiter::default(),
+        }
     }
 
-    pub async fn connect_with_requests<I, S>(config: LiveWebSocketConfig, requests: I) -> Result<Self, LiveWebSocketError>
+    pub async fn connect_with_requests<I, S>(
+        config: LiveWebSocketConfig,
+        requests: I,
+    ) -> Result<Self, LiveWebSocketError>
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -299,14 +382,24 @@ impl LiveWebSocketRunner {
     }
 
     pub async fn connect(config: LiveWebSocketConfig) -> Result<Self, LiveWebSocketError> {
-        let request_limiter = SubscriptionRateLimiter::new(config.request_min_interval, config.request_burst);
+        let request_limiter =
+            SubscriptionRateLimiter::new(config.request_min_interval, config.request_burst);
         let websocket = LiveWebSocket::connect(config).await?;
-        Ok(Self { websocket, request_limiter })
+        Ok(Self {
+            websocket,
+            request_limiter,
+        })
     }
 
-    pub async fn connect_mainnet() -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::mainnet()).await }
-    pub async fn connect_testnet() -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::testnet()).await }
-    pub async fn connect_url(url: impl Into<String>) -> Result<Self, LiveWebSocketError> { Self::connect(LiveWebSocketConfig::url(url)).await }
+    pub async fn connect_mainnet() -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::mainnet()).await
+    }
+    pub async fn connect_testnet() -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::testnet()).await
+    }
+    pub async fn connect_url(url: impl Into<String>) -> Result<Self, LiveWebSocketError> {
+        Self::connect(LiveWebSocketConfig::url(url)).await
+    }
 
     pub async fn subscribe_requests<I, S>(&mut self, requests: I) -> Result<(), LiveWebSocketError>
     where
@@ -330,13 +423,25 @@ impl LiveWebSocketRunner {
         self.request_limiter.reserve_at(Instant::now())
     }
 
-    pub async fn next(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> { self.websocket.next_event().await }
-    pub async fn next_event(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> { self.next().await }
-    /// Take raw text captured by the most recent receive operation.
-    pub fn take_last_text(&mut self) -> Option<String> { self.websocket.take_last_text() }
-    pub fn websocket(&self) -> &LiveWebSocket { &self.websocket }
-    pub fn websocket_mut(&mut self) -> &mut LiveWebSocket { &mut self.websocket }
-    pub fn into_websocket(self) -> LiveWebSocket { self.websocket }
+    pub async fn next(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> {
+        self.websocket.next_event().await
+    }
+    pub async fn next_event(&mut self) -> Result<Option<LiveWebSocketEvent>, LiveWebSocketError> {
+        self.next().await
+    }
+    /// Take bounded raw text from the most recent subscription response or failed decode.
+    pub fn take_last_text(&mut self) -> Option<String> {
+        self.websocket.take_last_text()
+    }
+    pub fn websocket(&self) -> &LiveWebSocket {
+        &self.websocket
+    }
+    pub fn websocket_mut(&mut self) -> &mut LiveWebSocket {
+        &mut self.websocket
+    }
+    pub fn into_websocket(self) -> LiveWebSocket {
+        self.websocket
+    }
 }
 
 /// Re-export the decoder error at the transport boundary for convenient runtime
@@ -349,7 +454,11 @@ mod tests {
 
     #[test]
     fn config_constructors_use_conservative_request_defaults() {
-        for config in [LiveWebSocketConfig::mainnet(), LiveWebSocketConfig::testnet(), LiveWebSocketConfig::url("wss://example.test/ws")] {
+        for config in [
+            LiveWebSocketConfig::mainnet(),
+            LiveWebSocketConfig::testnet(),
+            LiveWebSocketConfig::url("wss://example.test/ws"),
+        ] {
             assert_eq!(config.request_min_interval, Duration::from_millis(50));
             assert_eq!(config.request_burst, 1);
         }
@@ -387,7 +496,29 @@ mod tests {
         assert_eq!(third, interval);
         let third_sent_at = second_sent_at + third;
 
-        assert_eq!(limiter.reserve_at(third_sent_at + Duration::from_secs(1)), Duration::ZERO);
+        assert_eq!(
+            limiter.reserve_at(third_sent_at + Duration::from_secs(1)),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn retains_raw_text_only_for_subscription_responses_and_decode_failures() {
+        let ordinary = r#"{"channel":"allMids","data":{"mids":{"HYPE":"1"}}}"#;
+        let mut last_text = None;
+        decode_inbound_text(ordinary, &mut last_text).expect("ordinary frame should decode");
+        assert_eq!(last_text, None);
+
+        let subscription =
+            r#"{"channel":"subscriptionResponse","data":{"status":"ok","success":true}}"#;
+        decode_inbound_text(subscription, &mut last_text)
+            .expect("subscription response should decode");
+        assert_eq!(last_text.as_deref(), Some(subscription));
+
+        last_text = None;
+        let malformed = r#"{"channel":"allMids","data":"#;
+        decode_inbound_text(malformed, &mut last_text).expect_err("malformed frame should fail");
+        assert_eq!(last_text.as_deref(), Some(malformed));
     }
 
     #[test]

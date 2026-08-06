@@ -1,6 +1,6 @@
 use feed_journal::{
-    encode_named, read_frames_from_bytes, read_records_from_path, JournalConfig, JournalStream,
-    JournalWriter,
+    encode_named, read_frames_from_bytes, read_records_from_path, JournalConfig, JournalFrame,
+    JournalQueue, JournalStream, JournalWriter, QueuePushOutcome,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -83,6 +83,138 @@ async fn writer_round_trips_named_messagepack_records() {
     let path = stream_path(&root, "feed-trades.msgpack");
     let records: Vec<SamplePayload> = read_records_from_path(path).expect("read journal records");
     assert_eq!(records, vec![record]);
+    std::fs::remove_dir_all(root).expect("remove journal test directory");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn capacity_one_async_enqueues_wait_for_drain_and_persist_in_order() {
+    let root = temp_dir("bounded-async-enqueue");
+    let first = SamplePayload {
+        name: "first".to_owned(),
+        value: 1,
+    };
+    let second = SamplePayload {
+        name: "second".to_owned(),
+        value: 2,
+    };
+    let first_payload = encode_named(&first, 1024).expect("encode first record");
+    let writer = JournalWriter::<TestStream>::open_with_config(
+        &root,
+        JournalConfig {
+            queue_capacity: 1,
+            flush_interval: Duration::from_secs(60),
+            flush_bytes: usize::MAX,
+            ..JournalConfig::default()
+        },
+    )
+    .await
+    .expect("open bounded journal");
+
+    assert!(writer
+        .enqueue_payload(TestStream::Trades, first_payload)
+        .await
+        .expect("enqueue first record"));
+
+    {
+        let second_enqueue = writer.enqueue_named(TestStream::Trades, &second);
+        tokio::pin!(second_enqueue);
+        tokio::select! {
+            biased;
+            result = &mut second_enqueue => {
+                panic!("second enqueue completed before capacity was drained: {result:?}");
+            }
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(writer.queue().stats().len, 1);
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), &mut second_enqueue)
+                .await
+                .expect("writer did not drain the full queue")
+                .expect("enqueue second record")
+        );
+    }
+
+    let stats = writer.shutdown().await.expect("shutdown bounded journal");
+    assert_eq!(stats.enqueued, 2);
+    assert_eq!(stats.written, 2);
+    assert_eq!(stats.dropped, 0);
+
+    let path = stream_path(&root, "feed-trades.msgpack");
+    let records: Vec<SamplePayload> = read_records_from_path(path).expect("read journal records");
+    assert_eq!(records, vec![first, second]);
+    std::fs::remove_dir_all(root).expect("remove journal test directory");
+}
+
+#[tokio::test]
+async fn closing_queue_wakes_blocked_async_push() {
+    let queue = JournalQueue::new(1);
+    assert_eq!(
+        queue
+            .push_outcome(JournalFrame::new(TestStream::Status, vec![1]))
+            .await,
+        QueuePushOutcome::Enqueued
+    );
+
+    let blocked_push = queue.push_outcome(JournalFrame::new(TestStream::Status, vec![2]));
+    tokio::pin!(blocked_push);
+    tokio::select! {
+        biased;
+        outcome = &mut blocked_push => {
+            panic!("push into a saturated queue completed before close: {outcome:?}");
+        }
+        () = std::future::ready(()) => {}
+    }
+    assert_eq!(queue.stats().len, 1);
+
+    queue.close();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), &mut blocked_push)
+        .await
+        .expect("closing the queue did not wake the blocked push");
+    assert_eq!(outcome, QueuePushOutcome::Closed);
+    assert_eq!(queue.stats().len, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_try_enqueue_retains_newest_record_on_overflow() {
+    let root = temp_dir("legacy-overflow");
+    let first = SamplePayload {
+        name: "evicted".to_owned(),
+        value: 1,
+    };
+    let second = SamplePayload {
+        name: "retained".to_owned(),
+        value: 2,
+    };
+    let writer = JournalWriter::<TestStream>::open_with_config(
+        &root,
+        JournalConfig {
+            queue_capacity: 1,
+            flush_interval: Duration::from_secs(60),
+            flush_bytes: usize::MAX,
+            ..JournalConfig::default()
+        },
+    )
+    .await
+    .expect("open bounded journal");
+
+    assert!(writer
+        .try_enqueue_named(TestStream::Trades, &first)
+        .expect("enqueue first record"));
+    assert!(writer
+        .try_enqueue_named(TestStream::Trades, &second)
+        .expect("enqueue overflowing record"));
+    assert_eq!(writer.queue().stats().len, 1);
+    assert_eq!(writer.queue().stats().dropped, 1);
+
+    let stats = writer.shutdown().await.expect("shutdown bounded journal");
+    assert_eq!(stats.enqueued, 2);
+    assert_eq!(stats.written, 1);
+    assert_eq!(stats.dropped, 1);
+
+    let path = stream_path(&root, "feed-trades.msgpack");
+    let records: Vec<SamplePayload> = read_records_from_path(path).expect("read journal records");
+    assert_eq!(records, vec![second]);
     std::fs::remove_dir_all(root).expect("remove journal test directory");
 }
 

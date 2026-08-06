@@ -1,26 +1,32 @@
-use deribit_clickhouse::{ClickHouseConfig, ClickHouseConfigError, ClickHouseError, ClickHouseWriter};
-use deribit_journal::{EnqueueError, JournalConfig, JournalError, JournalWriter, QueueStats, StreamId};
+use deribit_clickhouse::{
+    ClickHouseConfig, ClickHouseConfigError, ClickHouseError, ClickHouseWriter,
+};
 use deribit_feed::{
-    normalize_frame, allow_non_loopback_bind, ClientError, ConnectionAdmission, EventTimestamps,
-    FanoutError, FeedConfig, FeedEventFanout, FeedHealthMonitor, FeedMetrics, FeedRuntime,
-    FeedRuntimeError, HealthObservation, HealthSnapshot, is_loopback_bind_host, JournalEnqueueResult,
-    JournalSink, MarketTimestamps, MetadataDiscovery, MetadataError, NormalizeError, Normalized,
-    ReadinessState, sanitize_ws_frame, SinkEnqueueOutcome, tcp_max_read_frame_bytes,
-    tcp_max_write_frame_bytes,
+    allow_non_loopback_bind, is_loopback_bind_host, normalize_frame, sanitize_ws_frame,
+    tcp_max_read_frame_bytes, tcp_max_write_frame_bytes, ClientError, ConnectionAdmission,
+    EventTimestamps, FanoutError, FeedConfig, FeedEventFanout, FeedHealthMonitor, FeedMetrics,
+    FeedRuntime, FeedRuntimeError, HealthObservation, HealthSnapshot, HealthThresholds,
+    JournalEnqueueResult, JournalSink, MarketTimestamps, MetadataDiscovery, MetadataError,
+    NormalizeError, Normalized, ReadinessState, SinkEnqueueOutcome, UnhealthyReason,
 };
 use deribit_feed_ws::{
     encode_subscription_request, LiveWebSocketConfig, LiveWebSocketEvent, LiveWebSocketRunner,
     INITIAL_INTERLEAVE_BATCH_SIZE,
 };
+use deribit_journal::{
+    EnqueueError, JournalConfig, JournalError, JournalWriter, QueueStats, StreamId,
+};
 use deribit_types::{
-    FeedChannel, FeedEvent, JournalRecord, MarketKey, SubscriptionAckStatus, SubscriptionKey,
+    FeedChannel, FeedEvent, JournalRecord, SubscriptionAckStatus, SubscriptionKey,
     SubscriptionState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -59,12 +65,11 @@ impl JournalSink for ClickHouseSink {
         Ok(self.0.try_enqueue(record))
     }
 
-    fn sink_name(&self) -> &str { "clickhouse" }
+    fn sink_name(&self) -> &str {
+        "clickhouse"
+    }
 
-    fn try_enqueue_outcomes(
-        &self,
-        record: JournalRecord<FeedEvent>,
-    ) -> Vec<SinkEnqueueOutcome> {
+    fn try_enqueue_outcomes(&self, record: JournalRecord<FeedEvent>) -> Vec<SinkEnqueueOutcome> {
         let outcome = if self.0.try_enqueue(record) {
             JournalEnqueueResult::Enqueued
         } else {
@@ -73,7 +78,10 @@ impl JournalSink for ClickHouseSink {
             // enqueue rather than claiming the record was accepted.
             JournalEnqueueResult::Failed(EnqueueError::Closed)
         };
-        vec![SinkEnqueueOutcome { sink: self.sink_name().to_owned(), outcome }]
+        vec![SinkEnqueueOutcome {
+            sink: self.sink_name().to_owned(),
+            outcome,
+        }]
     }
 }
 
@@ -87,7 +95,11 @@ impl JournalSink for CompositeSink {
             match sink.try_enqueue(record.clone()) {
                 Ok(value) => accepted |= value,
                 Err(error) => {
-                    structured_log("error", "journal_sink_enqueue_failed", json!({"error": safe_error(&error)}));
+                    structured_log(
+                        "error",
+                        "journal_sink_enqueue_failed",
+                        json!({"error": safe_error(&error)}),
+                    );
                     eprintln!("deribit-feed: journal sink enqueue failed: {error}");
                     if first_error.is_none() {
                         first_error = Some(error);
@@ -101,15 +113,25 @@ impl JournalSink for CompositeSink {
         }
     }
 
-    fn try_enqueue_outcomes(
-        &self,
-        record: JournalRecord<FeedEvent>,
-    ) -> Vec<SinkEnqueueOutcome> {
+    fn try_enqueue_outcomes(&self, record: JournalRecord<FeedEvent>) -> Vec<SinkEnqueueOutcome> {
         let mut outcomes = Vec::with_capacity(self.0.len());
         for sink in &self.0 {
             outcomes.extend(sink.try_enqueue_outcomes(record.clone()));
         }
         outcomes
+    }
+
+    fn enqueue_outcomes<'a>(
+        &'a self,
+        record: JournalRecord<FeedEvent>,
+    ) -> Pin<Box<dyn Future<Output = Vec<SinkEnqueueOutcome>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut outcomes = Vec::with_capacity(self.0.len());
+            for sink in &self.0 {
+                outcomes.extend(sink.enqueue_outcomes(record.clone()).await);
+            }
+            outcomes
+        })
     }
     fn queue_stats(&self) -> Option<QueueStats> {
         // The local journal is installed before ClickHouse, so preserve its
@@ -137,21 +159,50 @@ enum RunError {
 // Health snapshots are diagnostic; readiness transitions still bypass this cap.
 const HEALTH_PUBLICATION_INTERVAL_MS: u64 = 100;
 
+fn journal_queue_saturated(queue_len: usize, queue_capacity: usize, ready_percent: u8) -> bool {
+    queue_capacity > 0
+        && (queue_len as u128) * 100 >= (queue_capacity as u128) * u128::from(ready_percent)
+}
+
+fn journal_queue_threshold(queue_capacity: usize, ready_percent: u8) -> usize {
+    (((queue_capacity as u128) * u128::from(ready_percent))
+        .div_ceil(100)
+        .min(usize::MAX as u128)) as usize
+}
+
+fn persistence_healthy(ready_percent: Option<u8>, snapshot: Option<&HealthSnapshot>) -> bool {
+    let Some(ready_percent) = ready_percent else {
+        return true;
+    };
+    snapshot.is_none_or(|snapshot| {
+        snapshot.journal.dropped == 0
+            && !journal_queue_saturated(
+                snapshot.journal.queue_len,
+                snapshot.journal.queue_capacity,
+                ready_percent,
+            )
+    })
+}
+
 #[derive(Clone)]
 struct ObservabilityState {
     metrics: FeedMetrics,
     readiness: Arc<RwLock<ReadinessState>>,
     health: Arc<RwLock<Option<HealthSnapshot>>>,
     health_publication: Arc<HealthPublication>,
+    journal_ready_percent: Option<u8>,
+    clickhouse_retries_observed: Arc<AtomicU64>,
 }
 
 impl ObservabilityState {
-    fn new() -> Self {
+    fn new(journal_ready_percent: Option<u8>) -> Self {
         Self {
             metrics: FeedMetrics::new(),
             readiness: Arc::new(RwLock::new(ReadinessState::default())),
             health: Arc::new(RwLock::new(None)),
             health_publication: Arc::new(HealthPublication::new()),
+            journal_ready_percent,
+            clickhouse_retries_observed: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -210,11 +261,7 @@ impl HealthPublication {
         )
     }
 
-    fn due_at(
-        &self,
-        subscriptions_ready: bool,
-        elapsed_ms: u64,
-    ) -> HealthPublicationDecision {
+    fn due_at(&self, subscriptions_ready: bool, elapsed_ms: u64) -> HealthPublicationDecision {
         let readiness_transition = self
             .last_subscriptions_ready
             .swap(subscriptions_ready, Ordering::SeqCst)
@@ -254,7 +301,11 @@ fn structured_log(level: &str, event: &str, fields: serde_json::Value) {
     record.insert("level".to_owned(), json!(level));
     record.insert("event".to_owned(), json!(event));
     if let Some(object) = fields.as_object() {
-        record.extend(object.iter().map(|(key, value)| (key.clone(), value.clone())));
+        record.extend(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
     }
     eprintln!("{}", serde_json::Value::Object(record));
 }
@@ -348,10 +399,13 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
         "/metrics" => {
             let readiness = state.readiness.read().await.clone();
             let health = state.health.read().await;
+            let persistence_healthy =
+                persistence_healthy(state.journal_ready_percent, health.as_ref());
+            let ready = readiness.ready() && persistence_healthy;
             let mut body = state.metrics.render_prometheus("deribit_feed");
             body.push_str(&format!(
                 "# TYPE deribit_feed_liveness gauge\nderibit_feed_liveness 1\n# TYPE deribit_feed_ready gauge\nderibit_feed_ready {}\n# TYPE deribit_feed_metadata_ready gauge\nderibit_feed_metadata_ready {}\n# TYPE deribit_feed_subscriptions_ready gauge\nderibit_feed_subscriptions_ready {}\n",
-                u8::from(readiness.ready()),
+                u8::from(ready),
                 u8::from(readiness.metadata_ready),
                 u8::from(readiness.subscriptions_ready),
             ));
@@ -363,24 +417,47 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
             }
             ("200 OK", "text/plain; version=0.0.4", body)
         }
-        "/healthz" => ("200 OK", "application/json", "{\"status\":\"ok\"}".to_owned()),
+        "/healthz" => (
+            "200 OK",
+            "application/json",
+            "{\"status\":\"ok\"}".to_owned(),
+        ),
         "/readyz" => {
             let readiness = state.readiness.read().await.clone();
             let health = state.health.read().await;
-            let reason = readiness.reasons();
+            let persistence_healthy =
+                persistence_healthy(state.journal_ready_percent, health.as_ref());
+            let ready = readiness.ready() && persistence_healthy;
+            let mut reasons = readiness.reasons();
+            if !persistence_healthy {
+                reasons.push("persistence");
+            }
             let body = json!({
-                "status": if readiness.ready() {"ready"} else {"not_ready"},
+                "status": if ready {"ready"} else {"not_ready"},
                 "startup_complete": readiness.startup_complete,
                 "metadata_ready": readiness.metadata_ready,
                 "subscriptions_ready": readiness.subscriptions_ready,
-                "reasons": reason,
+                "reasons": reasons,
                 "last_error": readiness.last_error,
                 "health_snapshot": health.as_ref().map(|snapshot| snapshot.healthy),
+                "persistence_healthy": persistence_healthy,
             })
             .to_string();
-            (if readiness.ready() { "200 OK" } else { "503 Service Unavailable" }, "application/json", body)
+            (
+                if ready {
+                    "200 OK"
+                } else {
+                    "503 Service Unavailable"
+                },
+                "application/json",
+                body,
+            )
         }
-        _ => ("404 Not Found", "text/plain; charset=utf-8", "not found\n".to_owned()),
+        _ => (
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            "not found\n".to_owned(),
+        ),
     };
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -393,7 +470,11 @@ async fn serve_observability(mut stream: TcpStream, state: ObservabilityState) -
 #[tokio::main]
 async fn main() {
     if let Err(error) = run().await {
-        structured_log("error", "process_exit", json!({"error": safe_error(&error)}));
+        structured_log(
+            "error",
+            "process_exit",
+            json!({"error": safe_error(&error)}),
+        );
         std::process::exit(1);
     }
 }
@@ -417,7 +498,12 @@ async fn run() -> Result<(), StartupError> {
             }),
         );
     }
-    let observability = ObservabilityState::new();
+    let observability = ObservabilityState::new(
+        config
+            .journal_dir
+            .as_ref()
+            .map(|_| config.journal_ready_percent),
+    );
     let health_addr = health_bind_addr()?;
     let health_listener = TcpListener::bind(health_addr).await?;
     let health_admission = ConnectionAdmission::new(deribit_feed::health_max_connections());
@@ -610,14 +696,25 @@ async fn run() -> Result<(), StartupError> {
     let _ = health_shutdown_tx.send(());
     match health_task.await {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => structured_log("warn", "observability_server_stopped", json!({"error": safe_error(&error)})),
-        Err(error) => structured_log("warn", "observability_task_failed", json!({"error": safe_error(&error)})),
+        Ok(Err(error)) => structured_log(
+            "warn",
+            "observability_server_stopped",
+            json!({"error": safe_error(&error)}),
+        ),
+        Err(error) => structured_log(
+            "warn",
+            "observability_task_failed",
+            json!({"error": safe_error(&error)}),
+        ),
     }
     result
 }
 
 #[derive(Clone, Copy, Debug)]
-enum SlotId { Global, Market }
+enum SlotId {
+    Global,
+    Market,
+}
 
 enum SlotCommand {
     Desired(BTreeSet<SubscriptionKey>),
@@ -652,15 +749,28 @@ async fn send_slot_requests(
     subscribe: bool,
 ) -> Result<deribit_feed_ws::RefreshReport, deribit_feed_ws::LiveWebSocketError> {
     let keys = keys.into_iter().collect::<Vec<_>>();
-    let requests = keys.iter().map(|key| {
-        if subscribe { encode_subscription_request(key) }
-        else { deribit_feed_ws::encode_unsubscribe_request(key) }
-    }).collect::<Result<Vec<_>, _>>().map_err(|error| deribit_feed_ws::LiveWebSocketError::Send(error.to_string()))?;
+    let requests = keys
+        .iter()
+        .map(|key| {
+            if subscribe {
+                encode_subscription_request(key)
+            } else {
+                deribit_feed_ws::encode_unsubscribe_request(key)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| deribit_feed_ws::LiveWebSocketError::Send(error.to_string()))?;
     runner.run(requests).await?;
     Ok(if subscribe {
-        deribit_feed_ws::RefreshReport { subscribed: keys, unsubscribed: Vec::new() }
+        deribit_feed_ws::RefreshReport {
+            subscribed: keys,
+            unsubscribed: Vec::new(),
+        }
     } else {
-        deribit_feed_ws::RefreshReport { subscribed: Vec::new(), unsubscribed: keys }
+        deribit_feed_ws::RefreshReport {
+            subscribed: Vec::new(),
+            unsubscribed: keys,
+        }
     })
 }
 
@@ -670,7 +780,10 @@ const MAX_INITIAL_DIAGNOSTIC_CHARS: usize = 512;
 
 fn bounded_initial_diagnostic(value: &str) -> String {
     let mut chars = value.chars();
-    let mut bounded = chars.by_ref().take(MAX_INITIAL_DIAGNOSTIC_CHARS).collect::<String>();
+    let mut bounded = chars
+        .by_ref()
+        .take(MAX_INITIAL_DIAGNOSTIC_CHARS)
+        .collect::<String>();
     if chars.next().is_some() {
         bounded.push_str("...");
     }
@@ -694,10 +807,7 @@ fn format_initial_subscription_progress(
     format!("{slot:?} initial subscription progress sent={sent}/{total} inbound_serviced={inbound_serviced}")
 }
 
-
-fn initial_subscription_failure_phase(
-    error: &deribit_feed_ws::LiveWebSocketError,
-) -> &'static str {
+fn initial_subscription_failure_phase(error: &deribit_feed_ws::LiveWebSocketError) -> &'static str {
     match error {
         deribit_feed_ws::LiveWebSocketError::Send(_) => "send",
         deribit_feed_ws::LiveWebSocketError::Closed => "close",
@@ -805,7 +915,10 @@ async fn send_slot_requests_interleaved(
     runner: &mut LiveWebSocketRunner,
     keys: impl IntoIterator<Item = SubscriptionKey>,
     subscribe: bool,
-) -> Result<(deribit_feed_ws::RefreshReport, Vec<BufferedInbound>), deribit_feed_ws::LiveWebSocketError> {
+) -> Result<
+    (deribit_feed_ws::RefreshReport, Vec<BufferedInbound>),
+    deribit_feed_ws::LiveWebSocketError,
+> {
     let keys = keys.into_iter().collect::<Vec<_>>();
     let requests = keys
         .iter()
@@ -889,9 +1002,15 @@ async fn send_slot_requests_interleaved(
         }
     }
     let report = if subscribe {
-        deribit_feed_ws::RefreshReport { subscribed: keys, unsubscribed: Vec::new() }
+        deribit_feed_ws::RefreshReport {
+            subscribed: keys,
+            unsubscribed: Vec::new(),
+        }
     } else {
-        deribit_feed_ws::RefreshReport { subscribed: Vec::new(), unsubscribed: keys }
+        deribit_feed_ws::RefreshReport {
+            subscribed: Vec::new(),
+            unsubscribed: keys,
+        }
     };
     Ok((report, inbound))
 }
@@ -924,7 +1043,9 @@ fn log_inbound_websocket_error(
         .as_ref()
         .and_then(|value| value.get("channel"))
         .and_then(serde_json::Value::as_str);
-    let key = (channel == Some("subscriptionResponse")).then(|| ack_key(&raw)).flatten();
+    let key = (channel == Some("subscriptionResponse"))
+        .then(|| ack_key(&raw))
+        .flatten();
     eprintln!(
         "deribit-feed: {slot:?} websocket transport/decode error: {error}; channel={channel:?} key={key:?} frame={}",
         sanitize_ws_frame(&raw),
@@ -999,14 +1120,22 @@ fn process_subscription_frame(
         );
         if method == Some("subscribe") {
             if let Some(key) = key.filter(|key| context.desired.contains(key)) {
-                let attempts = context.rejected.get(&key).map(|state| state.attempts).unwrap_or(1);
+                let attempts = context
+                    .rejected
+                    .get(&key)
+                    .map(|state| state.attempts)
+                    .unwrap_or(1);
                 context.rejected.insert(
                     key,
                     RejectedSubscription {
                         reason,
                         attempts,
                         next_retry: tokio::time::Instant::now()
-                            + retry_delay(context.reconnect_initial, context.reconnect_max, attempts),
+                            + retry_delay(
+                                context.reconnect_initial,
+                                context.reconnect_max,
+                                attempts,
+                            ),
                     },
                 );
                 *context.rejection_seen = true;
@@ -1113,7 +1242,11 @@ async fn run_slot(
                 }
             }
             Err(error) => {
-                structured_log("warn", "initial_subscription_failed", json!({"slot": format!("{slot:?}"), "error": safe_error(&error), "retry_ms": reconnect_delay.as_millis()}));
+                structured_log(
+                    "warn",
+                    "initial_subscription_failed",
+                    json!({"slot": format!("{slot:?}"), "error": safe_error(&error), "retry_ms": reconnect_delay.as_millis()}),
+                );
                 eprintln!(
                     "deribit-feed: {slot:?} initial subscription failed: {error}; retrying in {reconnect_delay:?}"
                 );
@@ -1300,7 +1433,11 @@ async fn run_slot(
         if !rejection_seen {
             reconnect_delay = reconnect_initial;
         }
-        structured_log("warn", "websocket_disconnected", json!({"slot": format!("{slot:?}"), "retry_ms": reconnect_delay.as_millis()}));
+        structured_log(
+            "warn",
+            "websocket_disconnected",
+            json!({"slot": format!("{slot:?}"), "retry_ms": reconnect_delay.as_millis()}),
+        );
         eprintln!("deribit-feed: {slot:?} websocket disconnected; reconnecting independently");
         let retry_sleep = tokio::time::sleep(reconnect_delay);
         tokio::pin!(retry_sleep);
@@ -1316,7 +1453,6 @@ async fn run_slot(
         reconnect_delay = bounded_backoff(reconnect_delay, reconnect_max);
     }
 }
-
 
 async fn run_live(
     config: &FeedConfig,
@@ -1334,6 +1470,12 @@ async fn run_live(
     let (global_tx, global_rx) = mpsc::channel(8);
     let (market_tx, market_rx) = mpsc::channel(8);
     let (events_tx, mut events_rx) = mpsc::channel(4096);
+    observability
+        .metrics
+        .set_ingest_queue_capacity(events_rx.max_capacity() as u64);
+    observability
+        .metrics
+        .set_ingest_queue_len(events_rx.len() as u64);
     let global_task = tokio::spawn(run_slot(
         SlotId::Global,
         websocket_config.clone(),
@@ -1355,12 +1497,26 @@ async fn run_live(
     let _ = global_tx.send(SlotCommand::Desired(global_keys)).await;
     let _ = market_tx.send(SlotCommand::Desired(market_keys)).await;
     let mut subscription_state = SubscriptionState::from_registry(runtime.registry());
-    observability.metrics.set_subscription_pending(
-        subscription_state.missing_acknowledgements().len() as u64
-    );
+    observability
+        .metrics
+        .set_subscription_pending(subscription_state.missing_acknowledgements().len() as u64);
     let mut timestamps = EventTimestamps::default();
-    let health_monitor = FeedHealthMonitor::default();
-    publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor).await;
+    let mut health_thresholds = HealthThresholds::default();
+    if config.journal_dir.is_some() {
+        health_thresholds.max_journal_queue_len =
+            journal_queue_threshold(config.journal_queue_capacity, config.journal_ready_percent);
+    }
+    let health_monitor = FeedHealthMonitor::new(health_thresholds);
+    publish_health(
+        &observability,
+        runtime,
+        &fanout,
+        &subscription_state,
+        &timestamps,
+        &health_monitor,
+        clickhouse,
+    )
+    .await;
     let result = async {
         let mut refresh = tokio::time::interval(config.metadata_refresh);
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1374,6 +1530,9 @@ async fn run_live(
                 }
                 event = events_rx.recv() => {
                     let Some(event) = event else { break };
+                    observability
+                        .metrics
+                        .set_ingest_queue_len(events_rx.len() as u64);
                     match event {
                         SlotEvent::Frame(frame) => {
                             process_frame(
@@ -1384,11 +1543,12 @@ async fn run_live(
                                 &mut timestamps,
                                 &observability,
                                 &health_monitor,
+                                clickhouse,
                             ).await?
                         }
                         SlotEvent::Refresh(report) => {
                             runtime.record_subscription_refresh(report);
-                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor).await;
+                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse).await;
                         }
                         SlotEvent::Reconnected => {
                             runtime.record_reconnect();
@@ -1396,7 +1556,7 @@ async fn run_live(
                             observability.metrics.record_reconnect();
                             observability.readiness.write().await.subscriptions_ready = false;
                             observability.request_health_publication();
-                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor).await;
+                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse).await;
                         }
                     }
                 }
@@ -1409,7 +1569,50 @@ async fn run_live(
                             if let Some(writer) = clickhouse {
                                 writer.sync_instruments_from_metadata(&snapshot.database_symbols, received_at).await?;
                             }
-                            runtime.apply_metadata_snapshot(snapshot, received_at)?;
+                            let journal_was_full = runtime
+                                .journal_stats()
+                                .is_some_and(|stats| stats.capacity > 0 && stats.len >= stats.capacity);
+                            if journal_was_full {
+                                observability
+                                    .metrics
+                                    .record_persistence_backpressure_count(1);
+                            }
+                            let ingest = match runtime
+                                .apply_metadata_snapshot_lossless(snapshot, received_at)
+                                .await
+                            {
+                                Ok(ingest) => ingest,
+                                Err(error @ FeedRuntimeError::Persistence(_)) => {
+                                    observability.metrics.record_persistence_errors(1);
+                                    observability.request_health_publication();
+                                    publish_health(
+                                        &observability,
+                                        runtime,
+                                        &fanout,
+                                        &subscription_state,
+                                        &timestamps,
+                                        &health_monitor,
+                                        clickhouse,
+                                    )
+                                    .await;
+                                    return Err(error.into());
+                                }
+                                Err(error) => return Err(error.into()),
+                            };
+                            observability.metrics.record_persistence_accepted_count(
+                                ingest
+                                    .persistence
+                                    .outcomes
+                                    .iter()
+                                    .filter(|outcome| {
+                                        outcome.sink == "journal"
+                                            && matches!(
+                                                outcome.outcome,
+                                                JournalEnqueueResult::Enqueued
+                                            )
+                                    })
+                                    .count() as u64,
+                            );
                             subscription_state.reconcile(runtime.registry());
                             {
                                 let mut readiness = observability.readiness.write().await;
@@ -1429,7 +1632,7 @@ async fn run_live(
                             if market_before != market_after {
                                 let _ = market_tx.send(SlotCommand::Desired(market_after)).await;
                             }
-                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor).await;
+                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse).await;
                         }
                         Err(error) => {
                             {
@@ -1439,7 +1642,7 @@ async fn run_live(
                             }
                             structured_log("warn", "metadata_refresh_failed", json!({"error": safe_error(&error)}));
                             observability.request_health_publication();
-                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor).await;
+                            publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse).await;
                         }
                     }
                 }
@@ -1554,12 +1757,13 @@ async fn publish_health(
     subscriptions: &SubscriptionState,
     timestamps: &EventTimestamps,
     monitor: &FeedHealthMonitor,
+    clickhouse: Option<&ClickHouseWriter>,
 ) {
     if !observability.health_publication.needs_evaluation() {
         return;
     }
-    let subscriptions_ready = !subscriptions.desired().is_empty()
-        && subscriptions.missing_acknowledgements().is_empty();
+    let subscriptions_ready =
+        !subscriptions.desired().is_empty() && subscriptions.missing_acknowledgements().is_empty();
     let decision = observability.health_publication.due(subscriptions_ready);
     if decision.readiness_transition {
         let mut readiness = observability.readiness.write().await;
@@ -1570,11 +1774,8 @@ async fn publish_health(
     }
 
     let runtime_health = runtime.health();
-    let mut observation = HealthObservation::new(
-        now_ms(),
-        runtime_health.core,
-        subscriptions.clone(),
-    );
+    let mut observation =
+        HealthObservation::new(now_ms(), runtime_health.core, subscriptions.clone());
     observation.timestamps = timestamps.clone();
     observation.reconnect_count = runtime_health.subscriptions.reconnect_count;
     let metrics = observability.metrics.snapshot();
@@ -1584,9 +1785,26 @@ async fn publish_health(
         .map(|stats| deribit_feed::JournalHealth {
             queue_len: stats.len,
             queue_capacity: stats.capacity,
-            dropped: stats.dropped,
+            dropped: stats.dropped.saturating_add(metrics.persistence_errors),
         })
         .unwrap_or_default();
+    observability
+        .metrics
+        .set_journal_queue_len(observation.journal.queue_len as u64);
+    observability
+        .metrics
+        .set_journal_queue_capacity(observation.journal.queue_capacity as u64);
+    if let Some(writer) = clickhouse {
+        let retries = writer.stats().retried;
+        let previous = observability
+            .clickhouse_retries_observed
+            .swap(retries, Ordering::Relaxed);
+        if retries > previous {
+            observability
+                .metrics
+                .record_clickhouse_retries(retries - previous);
+        }
+    }
     let fanout_stats = fanout.stats();
     observation.fanout = deribit_feed::FanoutHealth {
         // Fanout currently exposes drop counters, while lag is supplied by
@@ -1594,7 +1812,28 @@ async fn publish_health(
         lag_ms: metrics.fanout_lag_ms,
         dropped: fanout_stats.dropped,
     };
-    let snapshot = monitor.evaluate(&observation);
+    let mut snapshot = monitor.evaluate(&observation);
+    if let Some(ready_percent) = observability.journal_ready_percent {
+        if journal_queue_saturated(
+            snapshot.journal.queue_len,
+            snapshot.journal.queue_capacity,
+            ready_percent,
+        ) {
+            snapshot.healthy = false;
+            if !snapshot
+                .unhealthy_reasons
+                .iter()
+                .any(|reason| matches!(reason, UnhealthyReason::JournalQueueExceeded { .. }))
+            {
+                snapshot
+                    .unhealthy_reasons
+                    .push(UnhealthyReason::JournalQueueExceeded {
+                        len: snapshot.journal.queue_len,
+                        threshold: monitor.thresholds().max_journal_queue_len,
+                    });
+            }
+        }
+    }
     *observability.health.write().await = Some(snapshot);
 }
 
@@ -1606,6 +1845,7 @@ async fn process_frame(
     timestamps: &mut EventTimestamps,
     observability: &ObservabilityState,
     monitor: &FeedHealthMonitor,
+    clickhouse: Option<&ClickHouseWriter>,
 ) -> Result<(), RunError> {
     observability.metrics.record_decoded_event();
     let received_at = now_ms();
@@ -1619,6 +1859,7 @@ async fn process_frame(
             continue;
         };
         observability.metrics.record_normalized_event();
+        let event_received_at_ms = event.received_at_ms();
         record_event_timestamp(&event, timestamps);
         observability
             .metrics
@@ -1628,33 +1869,91 @@ async fn process_frame(
                 SubscriptionAckStatus::Subscribed | SubscriptionAckStatus::Unsubscribed => {
                     observability.metrics.record_subscription_ack();
                 }
-                SubscriptionAckStatus::Rejected => observability.metrics.record_subscription_reject(),
+                SubscriptionAckStatus::Rejected => {
+                    observability.metrics.record_subscription_reject()
+                }
             }
             match status.status {
                 SubscriptionAckStatus::Subscribed => subscriptions.acknowledge(status.key.clone()),
-                SubscriptionAckStatus::Unsubscribed => subscriptions.mark_unsubscribed([status.key.clone()]),
+                SubscriptionAckStatus::Unsubscribed => {
+                    subscriptions.mark_unsubscribed([status.key.clone()])
+                }
                 SubscriptionAckStatus::Rejected => subscriptions.reject(status.key.clone()),
             }
-            observability.metrics.set_subscription_pending(
-                subscriptions.missing_acknowledgements().len() as u64
-            );
-            observability.health_publication.mark_subscriptions_changed();
+            observability
+                .metrics
+                .set_subscription_pending(subscriptions.missing_acknowledgements().len() as u64);
+            observability
+                .health_publication
+                .mark_subscriptions_changed();
         }
         let encoded = fanout.encode_event(&event)?;
-        let ingest = runtime.ingest(event)?;
-        observability.metrics.record_journal_writes(ingest.persistence.accepted_count());
-        observability.metrics.record_journal_queue_drops(ingest.persistence.dropped_count());
+        let journal_was_full = runtime
+            .journal_stats()
+            .is_some_and(|stats| stats.capacity > 0 && stats.len >= stats.capacity);
+        if journal_was_full {
+            observability
+                .metrics
+                .record_persistence_backpressure_count(1);
+        }
+        let ingest = match runtime.ingest_lossless(event).await {
+            Ok(ingest) => ingest,
+            Err(error @ FeedRuntimeError::Persistence(_)) => {
+                observability.metrics.record_persistence_errors(1);
+                observability.request_health_publication();
+                publish_health(
+                    observability,
+                    runtime,
+                    fanout,
+                    subscriptions,
+                    timestamps,
+                    monitor,
+                    clickhouse,
+                )
+                .await;
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        observability.metrics.record_persistence_accepted_count(
+            ingest
+                .persistence
+                .outcomes
+                .iter()
+                .filter(|outcome| {
+                    outcome.sink == "journal"
+                        && matches!(outcome.outcome, JournalEnqueueResult::Enqueued)
+                })
+                .count() as u64,
+        );
+        observability
+            .metrics
+            .record_journal_writes(ingest.persistence.accepted_count());
+        observability
+            .metrics
+            .record_journal_queue_drops(ingest.persistence.dropped_count());
         fanout.note_publication();
         let report = fanout.try_publish_encoded(encoded, None);
         let dropped = report.dropped() as u64;
         if dropped > 0 {
             observability.metrics.record_fanout_drops(dropped);
         }
+        observability
+            .metrics
+            .record_receive_to_publish_latency_ms(now_ms().saturating_sub(event_received_at_ms));
     }
-    publish_health(observability, runtime, fanout, subscriptions, timestamps, monitor).await;
+    publish_health(
+        observability,
+        runtime,
+        fanout,
+        subscriptions,
+        timestamps,
+        monitor,
+        clickhouse,
+    )
+    .await;
     Ok(())
 }
-
 
 async fn tcp_server(
     listener: TcpListener,
@@ -1737,7 +2036,7 @@ mod initial_subscription_diagnostics_tests {
 
 #[cfg(test)]
 mod health_publication_tests {
-    use super::HealthPublication;
+    use super::{journal_queue_saturated, journal_queue_threshold, HealthPublication};
 
     #[test]
     fn publication_is_throttled_but_readiness_transitions_are_immediate() {
@@ -1754,35 +2053,111 @@ mod health_publication_tests {
         gate.request();
         assert!(gate.due_at(true, 151).publish);
     }
+
+    #[test]
+    fn journal_readiness_boundary_is_exact_and_capacity_one_is_not_disabled() {
+        assert_eq!(journal_queue_threshold(100, 90), 90);
+        assert!(!journal_queue_saturated(89, 100, 90));
+        assert!(journal_queue_saturated(90, 100, 90));
+        assert_eq!(journal_queue_threshold(1, 90), 1);
+        assert!(journal_queue_saturated(1, 1, 90));
+        assert!(!journal_queue_saturated(usize::MAX / 2, usize::MAX, 90));
+    }
 }
 
 #[cfg(test)]
 mod observability_endpoint_tests {
-    use super::{serve_observability, ObservabilityState};
+    use super::{serve_observability, FeedHealthMonitor, HealthObservation, ObservabilityState};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    #[tokio::test]
-    async fn readiness_and_metrics_endpoints_are_http_safe() {
+    async fn ready_response(state: ObservabilityState) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let state = ObservabilityState::new();
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            serve_observability(stream, state).await.unwrap();
+        });
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream
+            .write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        task.await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn readiness_and_metrics_endpoints_are_http_safe() {
+        let state = ObservabilityState::new(None);
         {
             let mut readiness = state.readiness.write().await;
             readiness.startup_complete = true;
             readiness.metadata_ready = true;
             readiness.subscriptions_ready = true;
         }
-        let task = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            serve_observability(stream, state).await.unwrap();
-        });
-        let mut stream = TcpStream::connect(address).await.unwrap();
-        stream.write_all(b"GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).await.unwrap();
-        task.await.unwrap();
+        let response = ready_response(state).await;
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.contains("\"status\":\"ready\""));
+    }
+
+    #[tokio::test]
+    async fn saturated_authoritative_journal_fails_readiness_at_exact_boundary() {
+        let state = ObservabilityState::new(Some(90));
+        {
+            let mut readiness = state.readiness.write().await;
+            readiness.startup_complete = true;
+            readiness.metadata_ready = true;
+            readiness.subscriptions_ready = true;
+        }
+        let mut observation = HealthObservation::new(
+            1,
+            deribit_feed::FeedHealth::default(),
+            deribit_types::SubscriptionState::default(),
+        );
+        observation.journal = deribit_feed::JournalHealth {
+            queue_len: 1,
+            queue_capacity: 1,
+            dropped: 0,
+        };
+        *state.health.write().await = Some(FeedHealthMonitor::default().evaluate(&observation));
+
+        let response = ready_response(state).await;
+        assert!(response.starts_with("HTTP/1.1 503 Service Unavailable"));
+        assert!(response.contains("\"persistence_healthy\":false"));
+        assert!(response.contains("\"persistence\""));
+    }
+
+    #[tokio::test]
+    async fn authoritative_failure_gates_readiness_only_when_local_journal_is_configured() {
+        let mut observation = HealthObservation::new(
+            1,
+            deribit_feed::FeedHealth::default(),
+            deribit_types::SubscriptionState::default(),
+        );
+        observation.journal = deribit_feed::JournalHealth {
+            queue_len: 0,
+            queue_capacity: 100,
+            dropped: 1,
+        };
+        let snapshot = FeedHealthMonitor::default().evaluate(&observation);
+
+        for (ready_percent, expected_status) in [
+            (Some(90), "HTTP/1.1 503 Service Unavailable"),
+            (None, "HTTP/1.1 200 OK"),
+        ] {
+            let state = ObservabilityState::new(ready_percent);
+            {
+                let mut readiness = state.readiness.write().await;
+                readiness.startup_complete = true;
+                readiness.metadata_ready = true;
+                readiness.subscriptions_ready = true;
+            }
+            *state.health.write().await = Some(snapshot.clone());
+            let response = ready_response(state).await;
+            assert!(response.starts_with(expected_status));
+        }
     }
 }

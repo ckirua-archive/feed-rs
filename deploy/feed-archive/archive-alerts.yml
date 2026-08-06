@@ -1,0 +1,104 @@
+groups:
+  - name: feed-archive
+    interval: 1m
+    rules:
+      - alert: FeedArchiveDiskUsageAbove70Percent
+        expr: (feed_parquet_disk_total_bytes > 0) and (100 * (1 - feed_parquet_disk_free_bytes / feed_parquet_disk_total_bytes) >= 70)
+        for: 15m
+        labels:
+          severity: warning
+          service: feed-archive
+        annotations:
+          summary: Feed archive disk usage is at least 70%
+          description: Local archive capacity has remained at least 70% used for 15 minutes.
+
+      - alert: FeedArchiveDiskUsageAbove80Percent
+        expr: (feed_parquet_disk_total_bytes > 0) and (100 * (1 - feed_parquet_disk_free_bytes / feed_parquet_disk_total_bytes) >= 80)
+        for: 10m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive disk usage is at least 80%
+          description: Local archive capacity has remained at least 80% used for 10 minutes; check S3 verification and retention.
+
+      - alert: FeedArchiveDiskUsageAbove90Percent
+        expr: (feed_parquet_disk_total_bytes > 0) and (100 * (1 - feed_parquet_disk_free_bytes / feed_parquet_disk_total_bytes) >= 90)
+        for: 5m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive disk usage is at least 90%
+          description: Local archive capacity is nearly exhausted; preserve inventory and investigate failed upload or retention runs.
+
+      - alert: FeedArchiveEstimatedDaysRemainingLow
+        expr: feed_parquet_estimated_days_remaining >= 0 and feed_parquet_estimated_days_remaining < 14
+        for: 30m
+        labels:
+          severity: warning
+          service: feed-archive
+        annotations:
+          summary: Feed archive has fewer than 14 estimated days remaining
+          description: The bounded growth estimate predicts less than 14 days of usable local capacity.
+
+      - alert: FeedArchivePendingUploadBytesGrowing
+        expr: sum(delta(feed_parquet_pending_upload_bytes[1h])) > 0
+        for: 30m
+        labels:
+          severity: warning
+          service: feed-archive
+        annotations:
+          summary: Pending feed archive upload bytes are growing
+          description: Total pending verified-upload work has grown over the last hour; inspect the maintenance service and S3 destination.
+
+      # Durable remote conflicts are included in the inventory invalid-state count.
+      - alert: FeedArchiveInventoryConflicts
+        expr: feed_parquet_inventory_invalid_state_count > 0
+        for: 5m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive inventory contains conflicts or invalid state
+          description: At least one sticky remote conflict or other invalid durable inventory record requires operator investigation.
+
+      - alert: FeedArchiveRunSuccessStale
+        expr: (feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx"} > 0 and (time() - feed_parquet_run_success_timestamp_seconds{venue=~"hip3|deribit|kraken|okx"} > 1800)) or absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+        for: 10m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive success timestamp is stale or missing
+          description: The last recorded successful archive run for {{ $labels.venue }} is more than 30 minutes old, or that venue's series has disappeared.
+
+      - alert: FeedArchiveCursorLagNonzero
+        expr: max(feed_parquet_source_cursor_lag_bytes) > 0
+        for: 15m
+        labels:
+          severity: warning
+          service: feed-archive
+        annotations:
+          summary: Feed archive source cursor lag is nonzero
+          description: At least one bounded source did not drain to its durable end offset.
+
+      - alert: FeedArchiveRunMetricsMissing
+        expr: absent(feed_parquet_run_success_timestamp_seconds{venue="hip3"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="deribit"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="kraken"}) or absent(feed_parquet_run_success_timestamp_seconds{venue="okx"})
+        for: 15m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive run metrics are missing for {{ $labels.venue }}
+          description: Node exporter has not exposed the expected low-cardinality run-success metric for {{ $labels.venue }} for 15 minutes.
+
+      - alert: FeedArchiveMetricsMissing
+        expr: absent(feed_parquet_disk_total_bytes) or absent(feed_parquet_estimated_days_remaining) or absent(feed_parquet_inventory_invalid_state_count)
+        for: 15m
+        labels:
+          severity: critical
+          service: feed-archive
+        annotations:
+          summary: Feed archive lifecycle metrics are missing
+          description: Node exporter has not exposed one or more required low-cardinality lifecycle metrics for 15 minutes.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Schedule feed archive S3 verification and retention
+
+[Timer]
+Unit=feed-archive-maintenance.service
+OnCalendar=*-*-* *:00/15:00
+Persistent=true
+RandomizedDelaySec=2m
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

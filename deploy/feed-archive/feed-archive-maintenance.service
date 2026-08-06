@@ -1,0 +1,56 @@
+[Unit]
+Description=Verify feed archive in S3, publish metrics, and retain local parts
+Documentation=file:///opt/feed-rs/docs/ARCHIVE.md
+Wants=network-online.target
+After=network-online.target
+ConditionPathIsDirectory=/var/lib/feed-archive/archive
+
+[Service]
+Type=oneshot
+User=feed-archive
+Group=feed-archive
+WorkingDirectory=/opt/feed-rs
+EnvironmentFile=/etc/feed-archive/feed-archive-lifecycle.env
+RuntimeDirectory=feed-archive
+RuntimeDirectoryMode=0750
+StateDirectory=feed-archive
+StateDirectoryMode=0750
+UMask=0027
+
+# One lock covers the whole transaction. POSIX sh expands only the quoted
+# environment values; && prevents metrics and retention after a failed sync,
+# and prevents retention after a failed metrics snapshot.
+ExecStart=/usr/bin/flock --exclusive --nonblock /run/feed-archive/maintenance.lock /bin/sh -ec '/opt/feed-rs/bin/feed-archive-lifecycle sync-s3 --archive "$${ARCHIVE_PATH}" --endpoint "$${S3_ENDPOINT}" --region "$${S3_REGION}" --bucket "$${S3_BUCKET}" --prefix "$${S3_PREFIX}" --path-style "$${S3_PATH_STYLE}" --expected-target-id "$${ARCHIVE_TARGET_ID}" --max-object-bytes "$${S3_MAX_OBJECT_BYTES}" --max-objects "$${S3_MAX_OBJECTS}" --max-bytes "$${S3_MAX_BYTES}" && /opt/feed-rs/bin/feed-archive-lifecycle metrics --archive "$${ARCHIVE_PATH}" --output "$${ARCHIVE_METRICS_OUTPUT}" --target-id "$${ARCHIVE_TARGET_ID}" --history-days "$${METRICS_HISTORY_DAYS}" --reserve-ratio "$${METRICS_RESERVE_RATIO}" && /opt/feed-rs/bin/feed-archive-lifecycle retain --archive "$${ARCHIVE_PATH}" --cursor-dir "$${ARCHIVE_CURSOR_DIR}" --target-id "$${ARCHIVE_TARGET_ID}" --grace-days "$${RETENTION_GRACE_DAYS}" --start-free-bytes "$${RETENTION_START_FREE_BYTES}" --target-free-bytes "$${RETENTION_TARGET_FREE_BYTES}" --max-delete-bytes "$${RETENTION_MAX_DELETE_BYTES}" --max-delete-files "$${RETENTION_MAX_DELETE_FILES}"'
+TimeoutStartSec=2h
+
+# The lifecycle command needs outbound HTTPS and writes only durable archive
+# state plus its RuntimeDirectory lock.
+ReadWritePaths=/var/lib/feed-archive
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+LimitNOFILE=4096
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

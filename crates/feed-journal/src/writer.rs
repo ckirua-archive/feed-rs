@@ -1,8 +1,10 @@
-use crate::{encode_named, EnqueueError, JournalFrame, JournalQueue, JournalStream, DEFAULT_MAX_FRAME_LEN};
+use crate::{
+    encode_named, EnqueueError, JournalFrame, JournalQueue, JournalStream, DEFAULT_MAX_FRAME_LEN,
+};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -51,7 +53,10 @@ impl Counters {
         JournalStats {
             enqueued: self.enqueued.load(Ordering::Relaxed),
             written: self.written.load(Ordering::Relaxed),
-            dropped: self.dropped.load(Ordering::Relaxed).saturating_add(queue.stats().dropped),
+            dropped: self
+                .dropped
+                .load(Ordering::Relaxed)
+                .saturating_add(queue.stats().dropped),
             write_errors: self.write_errors.load(Ordering::Relaxed),
         }
     }
@@ -68,7 +73,9 @@ pub enum JournalError {
 }
 
 impl From<std::io::Error> for JournalError {
-    fn from(error: std::io::Error) -> Self { Self::Io(error) }
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
 }
 
 enum Command {
@@ -91,7 +98,10 @@ impl<S: JournalStream> JournalWriter<S> {
         Self::open_with_config(root, JournalConfig::default()).await
     }
 
-    pub async fn open_with_config(root: impl AsRef<Path>, mut config: JournalConfig) -> Result<Self, JournalError> {
+    pub async fn open_with_config(
+        root: impl AsRef<Path>,
+        mut config: JournalConfig,
+    ) -> Result<Self, JournalError> {
         config.queue_capacity = config.queue_capacity.max(1);
         config.flush_bytes = config.flush_bytes.max(1);
         config.max_frame_len = config.max_frame_len.clamp(1, u32::MAX as usize);
@@ -112,53 +122,127 @@ impl<S: JournalStream> JournalWriter<S> {
         let task_root = root.clone();
         let task_config = config.clone();
         let handle = tokio::spawn(async move {
-            run_writer::<S>(task_root, task_config, task_queue, task_counters, task_first_error, command_rx).await
+            run_writer::<S>(
+                task_root,
+                task_config,
+                task_queue,
+                task_counters,
+                task_first_error,
+                command_rx,
+            )
+            .await
         });
-        Ok(Self { root, config, queue, counters, commands, handle: Some(handle) })
+        Ok(Self {
+            root,
+            config,
+            queue,
+            counters,
+            commands,
+            handle: Some(handle),
+        })
     }
 
-    pub fn root(&self) -> &Path { &self.root }
-    pub fn config(&self) -> &JournalConfig { &self.config }
-    pub fn queue(&self) -> &Arc<JournalQueue<S>> { &self.queue }
-    pub fn stats(&self) -> JournalStats { self.counters.snapshot(&self.queue) }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    pub fn config(&self) -> &JournalConfig {
+        &self.config
+    }
+    pub fn queue(&self) -> &Arc<JournalQueue<S>> {
+        &self.queue
+    }
+    pub fn stats(&self) -> JournalStats {
+        self.counters.snapshot(&self.queue)
+    }
+
+    /// Serializes and losslessly enqueues, waiting for queue capacity.
+    pub async fn enqueue_named<T: Serialize>(
+        &self,
+        stream: S,
+        value: &T,
+    ) -> Result<bool, EnqueueError> {
+        let payload = encode_named(value, self.config.max_frame_len)?;
+        self.enqueue_frame(stream, payload).await
+    }
+
+    /// Losslessly enqueues an already-serialized MessagePack payload, waiting
+    /// for queue capacity.
+    pub async fn enqueue_payload(&self, stream: S, payload: Vec<u8>) -> Result<bool, EnqueueError> {
+        validate_payload_length(payload.len(), self.config.max_frame_len)?;
+        self.enqueue_frame(stream, payload).await
+    }
 
     /// Serializes and enqueues without waiting for disk I/O.
-    pub fn try_enqueue_named<T: Serialize>(&self, stream: S, value: &T) -> Result<bool, EnqueueError> {
+    pub fn try_enqueue_named<T: Serialize>(
+        &self,
+        stream: S,
+        value: &T,
+    ) -> Result<bool, EnqueueError> {
         let payload = encode_named(value, self.config.max_frame_len)?;
         let accepted = self.queue.try_push(JournalFrame::new(stream, payload));
         if accepted {
             self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
         }
-        if accepted { Ok(true) } else { Err(EnqueueError::Closed) }
+        if accepted {
+            Ok(true)
+        } else {
+            Err(EnqueueError::Closed)
+        }
     }
 
     /// Enqueues an already-serialized MessagePack payload.
     pub fn try_enqueue_payload(&self, stream: S, payload: Vec<u8>) -> Result<bool, EnqueueError> {
-        if payload.is_empty() || payload.len() > self.config.max_frame_len || payload.len() > u32::MAX as usize {
-            return Err(EnqueueError::FrameTooLarge {
-                length: payload.len(),
-                maximum: self.config.max_frame_len.min(u32::MAX as usize),
-            });
-        }
+        validate_payload_length(payload.len(), self.config.max_frame_len)?;
         let accepted = self.queue.try_push(JournalFrame::new(stream, payload));
         if accepted {
             self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
         }
-        if accepted { Ok(true) } else { Err(EnqueueError::Closed) }
+        if accepted {
+            Ok(true)
+        } else {
+            Err(EnqueueError::Closed)
+        }
+    }
+
+    async fn enqueue_frame(&self, stream: S, payload: Vec<u8>) -> Result<bool, EnqueueError> {
+        match self
+            .queue
+            .push_outcome(JournalFrame::new(stream, payload))
+            .await
+        {
+            crate::QueuePushOutcome::Enqueued => {
+                self.counters.enqueued.fetch_add(1, Ordering::Relaxed);
+                Ok(true)
+            }
+            crate::QueuePushOutcome::Closed => Err(EnqueueError::Closed),
+            crate::QueuePushOutcome::Overflowed => {
+                unreachable!("lossless queue insertion cannot overflow")
+            }
+        }
     }
 
     /// Requests an immediate userspace-buffer flush and waits for its completion.
     pub async fn flush(&self) -> Result<(), JournalError> {
         let (sender, receiver) = oneshot::channel();
-        self.commands.send(Command::Flush(sender)).map_err(|_| JournalError::Closed)?;
-        receiver.await.map_err(|_| JournalError::Closed)?.map_err(JournalError::Io)
+        self.commands
+            .send(Command::Flush(sender))
+            .map_err(|_| JournalError::Closed)?;
+        receiver
+            .await
+            .map_err(|_| JournalError::Closed)?
+            .map_err(JournalError::Io)
     }
 
     /// Flushes userspace buffers and synchronizes every active append file.
     pub async fn sync(&self) -> Result<(), JournalError> {
         let (sender, receiver) = oneshot::channel();
-        self.commands.send(Command::Sync(sender)).map_err(|_| JournalError::Closed)?;
-        receiver.await.map_err(|_| JournalError::Closed)?.map_err(JournalError::Io)
+        self.commands
+            .send(Command::Sync(sender))
+            .map_err(|_| JournalError::Closed)?;
+        receiver
+            .await
+            .map_err(|_| JournalError::Closed)?
+            .map_err(JournalError::Io)
     }
 
     /// Closes the queue, drains all accepted frames, flushes files, and joins the writer.
@@ -171,10 +255,22 @@ impl<S: JournalStream> JournalWriter<S> {
     }
 }
 
+fn validate_payload_length(length: usize, max_frame_len: usize) -> Result<(), EnqueueError> {
+    if length == 0 || length > max_frame_len || length > u32::MAX as usize {
+        return Err(EnqueueError::FrameTooLarge {
+            length,
+            maximum: max_frame_len.min(u32::MAX as usize),
+        });
+    }
+    Ok(())
+}
+
 impl<S: JournalStream> Drop for JournalWriter<S> {
     fn drop(&mut self) {
         self.queue.close();
-        if let Some(handle) = self.handle.take() { handle.abort(); }
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
     }
 }
 
@@ -189,7 +285,11 @@ async fn run_writer<S: JournalStream>(
     let mut files: HashMap<S, BufWriter<File>> = HashMap::new();
     let mut day = utc_day(SystemTime::now());
     let mut buffered_bytes = 0usize;
-    let interval_duration = if config.flush_interval.is_zero() { Duration::from_millis(1) } else { config.flush_interval };
+    let interval_duration = if config.flush_interval.is_zero() {
+        Duration::from_millis(1)
+    } else {
+        config.flush_interval
+    };
     let mut interval = tokio::time::interval(interval_duration);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -215,20 +315,34 @@ async fn run_writer<S: JournalStream>(
                 Err(error) => record_error(&counters, &first_error, error),
             }
             if buffered_bytes >= config.flush_bytes {
-                if let Err(error) = flush_files(&mut files).await { record_error(&counters, &first_error, error); }
+                if let Err(error) = flush_files(&mut files).await {
+                    record_error(&counters, &first_error, error);
+                }
                 buffered_bytes = 0;
             }
         }
 
         if queue.is_closed() {
-            if let Err(error) = flush_files(&mut files).await { record_error(&counters, &first_error, error); }
-            return match first_error.lock().expect("journal error mutex poisoned").clone() {
+            if let Err(error) = flush_files(&mut files).await {
+                record_error(&counters, &first_error, error);
+            }
+            return match first_error
+                .lock()
+                .expect("journal error mutex poisoned")
+                .clone()
+            {
                 Some(error) => Err(JournalError::Io(std::io::Error::other(error))),
                 None => Ok(()),
             };
         }
 
         tokio::select! {
+            // Queue acceptance happens before callers can enqueue a flush/sync
+            // command. Prefer the queue notification when both are ready so
+            // the next loop iteration drains every accepted frame before the
+            // command flushes the file set.
+            biased;
+            _ = queue.wait_for_item() => {}
             Some(command) = commands.recv() => match command {
                 Command::Flush(reply) => {
                     let result = flush_files(&mut files).await;
@@ -251,7 +365,6 @@ async fn run_writer<S: JournalStream>(
                 if let Err(error) = flush_files(&mut files).await { record_error(&counters, &first_error, error); }
                 buffered_bytes = 0;
             },
-            _ = queue.wait_for_item() => {}
         }
     }
 }
@@ -266,26 +379,42 @@ async fn append_frame<S: JournalStream>(
         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         std::collections::hash_map::Entry::Vacant(entry) => {
             let path = day_path(root, day).join(frame.stream.file_name());
-            let file = OpenOptions::new().create(true).append(true).open(path).await?;
+            let file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .await?;
             entry.insert(BufWriter::new(file))
         }
     };
-    let length = u32::try_from(frame.payload.len())
-        .map_err(|_| std::io::Error::new(ErrorKind::InvalidData, "journal frame exceeds u32 length"))?;
+    let length = u32::try_from(frame.payload.len()).map_err(|_| {
+        std::io::Error::new(ErrorKind::InvalidData, "journal frame exceeds u32 length")
+    })?;
     writer.write_all(&length.to_be_bytes()).await?;
     writer.write_all(&frame.payload).await?;
     Ok(4 + frame.payload.len())
 }
 
-async fn flush_files<S: JournalStream>(files: &mut HashMap<S, BufWriter<File>>) -> Result<(), std::io::Error> {
+async fn flush_files<S: JournalStream>(
+    files: &mut HashMap<S, BufWriter<File>>,
+) -> Result<(), std::io::Error> {
     let mut first = None;
     for writer in files.values_mut() {
-        if let Err(error) = writer.flush().await { if first.is_none() { first = Some(error); } }
+        if let Err(error) = writer.flush().await {
+            if first.is_none() {
+                first = Some(error);
+            }
+        }
     }
-    match first { Some(error) => Err(error), None => Ok(()) }
+    match first {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
-async fn sync_files<S: JournalStream>(files: &mut HashMap<S, BufWriter<File>>) -> Result<(), std::io::Error> {
+async fn sync_files<S: JournalStream>(
+    files: &mut HashMap<S, BufWriter<File>>,
+) -> Result<(), std::io::Error> {
     flush_files(files).await?;
     let mut first = None;
     for writer in files.values_mut() {
@@ -304,18 +433,29 @@ async fn sync_files<S: JournalStream>(files: &mut HashMap<S, BufWriter<File>>) -
 fn record_error(counters: &Counters, first_error: &Mutex<Option<String>>, error: std::io::Error) {
     counters.write_errors.fetch_add(1, Ordering::Relaxed);
     let mut first = first_error.lock().expect("journal error mutex poisoned");
-    if first.is_none() { *first = Some(error.to_string()); }
+    if first.is_none() {
+        *first = Some(error.to_string());
+    }
 }
 
-fn day_path(root: &Path, day: u32) -> PathBuf { root.join(format_day(day)) }
+fn day_path(root: &Path, day: u32) -> PathBuf {
+    root.join(format_day(day))
+}
 
 fn utc_day(now: SystemTime) -> u32 {
-    now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().saturating_div(86_400) as u32
+    now.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_div(86_400) as u32
 }
 
 fn format_day(day: u32) -> String {
     let z = day as i64 + 719_468;
-    let era = if z >= 0 { z / 146_097 } else { (z - 146_096) / 146_097 };
+    let era = if z >= 0 {
+        z / 146_097
+    } else {
+        (z - 146_096) / 146_097
+    };
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let y = yoe + era * 400;

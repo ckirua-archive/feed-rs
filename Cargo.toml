@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/feed-parquet",
     "crates/feed-journal",
     "crates/feed-tcp",
     "crates/feed-health",
@@ -29,6 +30,8 @@ license = "UNLICENSED"
 version = "0.1.0"
 
 [workspace.dependencies]
+arrow-array = "=59.1.0"
+arrow-schema = "=59.1.0"
 anyhow = "1"
 bytes = "1"
 fastwebsockets = { version = "0.10", features = ["upgrade"] }
@@ -36,6 +39,7 @@ futures-util = "0.3"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 parking_lot = "0.12"
+parquet = { version = "=59.1.0", default-features = false, features = ["arrow", "zstd"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }

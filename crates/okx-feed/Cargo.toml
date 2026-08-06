@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 feed-tcp = { path = "../feed-tcp" }
-feed-journal = { path = "../feed-journal" }
 chrono.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
@@ -17,3 +16,10 @@ tokio.workspace = true
 tokio-tungstenite.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "ingestion"
+harness = false

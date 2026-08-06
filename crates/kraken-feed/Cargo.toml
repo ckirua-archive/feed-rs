@@ -18,3 +18,10 @@ kraken-feed-ws = { path = "../kraken-feed-ws" }
 kraken-journal = { path = "../kraken-journal" }
 kraken-clickhouse = { path = "../kraken-clickhouse" }
 thiserror.workspace = true
+
+[dev-dependencies]
+criterion = "0.5"
+
+[[bench]]
+name = "ingestion"
+harness = false

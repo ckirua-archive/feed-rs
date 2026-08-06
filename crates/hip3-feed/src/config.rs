@@ -36,10 +36,12 @@ impl Network {
     }
 }
 
-
 impl fmt::Display for Network {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self { Self::Mainnet => "mainnet", Self::Testnet => "testnet" })
+        formatter.write_str(match self {
+            Self::Mainnet => "mainnet",
+            Self::Testnet => "testnet",
+        })
     }
 }
 
@@ -50,7 +52,11 @@ impl FromStr for Network {
         match value.trim().to_ascii_lowercase().as_str() {
             "mainnet" | "main" => Ok(Self::Mainnet),
             "testnet" | "test" => Ok(Self::Testnet),
-            _ => Err(ConfigError::InvalidValue { key: "HL_NETWORK", value: value.to_owned(), expected: "mainnet or testnet" }),
+            _ => Err(ConfigError::InvalidValue {
+                key: "HL_NETWORK",
+                value: value.to_owned(),
+                expected: "mainnet or testnet",
+            }),
         }
     }
 }
@@ -65,7 +71,10 @@ pub struct ReconnectBackoff {
 
 impl Default for ReconnectBackoff {
     fn default() -> Self {
-        Self { initial: Duration::from_millis(250), max: Duration::from_secs(30) }
+        Self {
+            initial: Duration::from_millis(250),
+            max: Duration::from_secs(30),
+        }
     }
 }
 
@@ -73,11 +82,20 @@ impl Default for ReconnectBackoff {
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("invalid {key} value {value:?}; expected {expected}")]
-    InvalidValue { key: &'static str, value: String, expected: &'static str },
+    InvalidValue {
+        key: &'static str,
+        value: String,
+        expected: &'static str,
+    },
     #[error("invalid {key} value {value:?}: expected a boolean (true/false, yes/no, or 1/0)")]
     InvalidBoolean { key: &'static str, value: String },
     #[error("invalid {key} value {value:?}: {source}")]
-    InvalidNumber { key: &'static str, value: String, #[source] source: std::num::ParseIntError },
+    InvalidNumber {
+        key: &'static str,
+        value: String,
+        #[source]
+        source: std::num::ParseIntError,
+    },
     #[error("invalid {key} value {value:?}: duration must be a positive integer with optional ms/s/m/h suffix")]
     InvalidDuration { key: &'static str, value: String },
 }
@@ -97,6 +115,7 @@ pub struct FeedConfig {
     pub metadata_refresh: Duration,
     pub journal_dir: Option<PathBuf>,
     pub journal_queue_capacity: usize,
+    pub journal_ready_percent: u8,
     pub journal_flush_interval: Duration,
     pub journal_flush_bytes: usize,
     pub trade_ring_capacity: usize,
@@ -125,6 +144,7 @@ impl Default for FeedConfig {
             metadata_refresh: Duration::from_secs(60),
             journal_dir: None,
             journal_queue_capacity: 16_384,
+            journal_ready_percent: 90,
             journal_flush_interval: Duration::from_millis(250),
             journal_flush_bytes: 1024 * 1024,
             trade_ring_capacity: 256,
@@ -145,19 +165,62 @@ impl FeedConfig {
     /// unset; every other present invalid value returns [`ConfigError`].
     pub fn from_env() -> Result<Self, ConfigError> {
         let mut config = Self::default();
-        if let Some(value) = get("HL_NETWORK", &["HIP3_NETWORK"]) { config.network = value.parse()?; }
-        if let Some(value) = get("HL_FEED_WS_URL", &["HIP3_FEED_WS_URL"]) { config.feed_ws_url = nonempty("HL_FEED_WS_URL", value)?; }
-        else { config.feed_ws_url = config.network.feed_ws_url().to_owned(); }
-        if let Some(value) = get("HL_INFO_URL", &["HL_FEED_INFO_URL", "HIP3_INFO_URL"]) { config.info_url = nonempty("HL_INFO_URL", value)?; }
-        else { config.info_url = config.network.info_url().to_owned(); }
-        if let Some(value) = get("HL_FEED_HOST", &["HL_LISTEN_HOST", "HIP3_FEED_HOST"]) { config.listen_host = nonempty("HL_FEED_HOST", value)?; }
-        if let Some(value) = get("HL_FEED_PORT", &["PORT_HIP3_FEED", "HL_LISTEN_PORT"]) { config.listen_port = number("HL_FEED_PORT", value)?; }
-        if let Some(value) = get("HL_META_REFRESH_SECS", &["HL_METADATA_REFRESH_SECS", "HIP3_META_REFRESH_SECS"]) { config.metadata_refresh = seconds("HL_META_REFRESH_SECS", value)?; }
-        if let Some(value) = get("HL_JOURNAL_DIR", &["HIP3_JOURNAL_DIR"]) { config.journal_dir = (!value.trim().is_empty()).then(|| PathBuf::from(value)); }
-        if let Some(value) = get("HL_JOURNAL_QUEUE_CAPACITY", &["HIP3_JOURNAL_QUEUE_CAPACITY"]) { config.journal_queue_capacity = positive_number("HL_JOURNAL_QUEUE_CAPACITY", value)?; }
-        if let Some(value) = get("HL_JOURNAL_FLUSH_INTERVAL_MS", &["HL_JOURNAL_FLUSH_INTERVAL", "HIP3_JOURNAL_FLUSH_INTERVAL_MS"]) { config.journal_flush_interval = duration("HL_JOURNAL_FLUSH_INTERVAL_MS", value, DurationUnit::Milliseconds)?; }
-        if let Some(value) = get("HL_JOURNAL_FLUSH_BYTES", &["HIP3_JOURNAL_FLUSH_BYTES"]) { config.journal_flush_bytes = positive_number("HL_JOURNAL_FLUSH_BYTES", value)?; }
-        if let Some(value) = get("HL_TRADE_RING_CAPACITY", &["HIP3_TRADE_RING_CAPACITY"]) { config.trade_ring_capacity = positive_number("HL_TRADE_RING_CAPACITY", value)?; }
+        if let Some(value) = get("HL_NETWORK", &["HIP3_NETWORK"]) {
+            config.network = value.parse()?;
+        }
+        if let Some(value) = get("HL_FEED_WS_URL", &["HIP3_FEED_WS_URL"]) {
+            config.feed_ws_url = nonempty("HL_FEED_WS_URL", value)?;
+        } else {
+            config.feed_ws_url = config.network.feed_ws_url().to_owned();
+        }
+        if let Some(value) = get("HL_INFO_URL", &["HL_FEED_INFO_URL", "HIP3_INFO_URL"]) {
+            config.info_url = nonempty("HL_INFO_URL", value)?;
+        } else {
+            config.info_url = config.network.info_url().to_owned();
+        }
+        if let Some(value) = get("HL_FEED_HOST", &["HL_LISTEN_HOST", "HIP3_FEED_HOST"]) {
+            config.listen_host = nonempty("HL_FEED_HOST", value)?;
+        }
+        if let Some(value) = get("HL_FEED_PORT", &["PORT_HIP3_FEED", "HL_LISTEN_PORT"]) {
+            config.listen_port = number("HL_FEED_PORT", value)?;
+        }
+        if let Some(value) = get(
+            "HL_META_REFRESH_SECS",
+            &["HL_METADATA_REFRESH_SECS", "HIP3_META_REFRESH_SECS"],
+        ) {
+            config.metadata_refresh = seconds("HL_META_REFRESH_SECS", value)?;
+        }
+        if let Some(value) = get("HL_JOURNAL_DIR", &["HIP3_JOURNAL_DIR"]) {
+            config.journal_dir = (!value.trim().is_empty()).then(|| PathBuf::from(value));
+        }
+        if let Some(value) = get(
+            "HL_JOURNAL_QUEUE_CAPACITY",
+            &["HIP3_JOURNAL_QUEUE_CAPACITY"],
+        ) {
+            config.journal_queue_capacity = positive_number("HL_JOURNAL_QUEUE_CAPACITY", value)?;
+        }
+        if let Some(value) = get("HL_JOURNAL_READY_PERCENT", &[]) {
+            config.journal_ready_percent = parse_journal_ready_percent(value)?;
+        }
+        if let Some(value) = get(
+            "HL_JOURNAL_FLUSH_INTERVAL_MS",
+            &[
+                "HL_JOURNAL_FLUSH_INTERVAL",
+                "HIP3_JOURNAL_FLUSH_INTERVAL_MS",
+            ],
+        ) {
+            config.journal_flush_interval = duration(
+                "HL_JOURNAL_FLUSH_INTERVAL_MS",
+                value,
+                DurationUnit::Milliseconds,
+            )?;
+        }
+        if let Some(value) = get("HL_JOURNAL_FLUSH_BYTES", &["HIP3_JOURNAL_FLUSH_BYTES"]) {
+            config.journal_flush_bytes = positive_number("HL_JOURNAL_FLUSH_BYTES", value)?;
+        }
+        if let Some(value) = get("HL_TRADE_RING_CAPACITY", &["HIP3_TRADE_RING_CAPACITY"]) {
+            config.trade_ring_capacity = positive_number("HL_TRADE_RING_CAPACITY", value)?;
+        }
         if let Some(value) = get("HL_FANOUT_QUEUE_CAPACITY", &["HIP3_FANOUT_QUEUE_CAPACITY"]) {
             config.fanout_queue_capacity = positive_number("HL_FANOUT_QUEUE_CAPACITY", value)?;
         } else if get("HL_TRADE_RING_CAPACITY", &["HIP3_TRADE_RING_CAPACITY"]).is_some() {
@@ -167,41 +230,125 @@ impl FeedConfig {
                 config.trade_ring_capacity
             );
         }
-        if let Some(value) = get("HL_HEARTBEAT_TIMEOUT_SECS", &["HL_HEARTBEAT_THRESHOLD_SECS", "HIP3_HEARTBEAT_TIMEOUT_SECS"]) { config.heartbeat_timeout = seconds("HL_HEARTBEAT_TIMEOUT_SECS", value)?; }
-        if let Some(value) = get("HL_MAX_EVENT_AGE_SECS", &["HL_EVENT_AGE_THRESHOLD_SECS", "HIP3_MAX_EVENT_AGE_SECS"]) { config.max_event_age = seconds("HL_MAX_EVENT_AGE_SECS", value)?; }
-        if let Some(value) = get("HL_WS_REQUEST_INTERVAL_MS", &["HIP3_WS_REQUEST_INTERVAL_MS"]) { config.ws_request_min_interval = duration("HL_WS_REQUEST_INTERVAL_MS", value, DurationUnit::Milliseconds)?; }
-        if let Some(value) = get("HL_WS_REQUEST_BURST", &["HIP3_WS_REQUEST_BURST"]) { config.ws_request_burst = positive_number("HL_WS_REQUEST_BURST", value)?; }
-        if let Some(value) = get("HL_RECONNECT_BACKOFF_MS", &["HIP3_RECONNECT_BACKOFF_MS"]) { config.reconnect_backoff.initial = duration("HL_RECONNECT_BACKOFF_MS", value, DurationUnit::Milliseconds)?; }
-        if let Some(value) = get("HL_RECONNECT_BACKOFF_MAX_MS", &["HIP3_RECONNECT_BACKOFF_MAX_MS"]) { config.reconnect_backoff.max = duration("HL_RECONNECT_BACKOFF_MAX_MS", value, DurationUnit::Milliseconds)?; }
-        if config.reconnect_backoff.max < config.reconnect_backoff.initial { return Err(ConfigError::InvalidValue { key: "HL_RECONNECT_BACKOFF_MAX_MS", value: config.reconnect_backoff.max.as_millis().to_string(), expected: "at least the initial backoff" }); }
-        if let Some(value) = get("HL_FEED_LIVE", &["HL_LIVE", "HIP3_FEED_LIVE"]) { config.live = boolean("HL_FEED_LIVE", value)?; }
+        if let Some(value) = get(
+            "HL_HEARTBEAT_TIMEOUT_SECS",
+            &["HL_HEARTBEAT_THRESHOLD_SECS", "HIP3_HEARTBEAT_TIMEOUT_SECS"],
+        ) {
+            config.heartbeat_timeout = seconds("HL_HEARTBEAT_TIMEOUT_SECS", value)?;
+        }
+        if let Some(value) = get(
+            "HL_MAX_EVENT_AGE_SECS",
+            &["HL_EVENT_AGE_THRESHOLD_SECS", "HIP3_MAX_EVENT_AGE_SECS"],
+        ) {
+            config.max_event_age = seconds("HL_MAX_EVENT_AGE_SECS", value)?;
+        }
+        if let Some(value) = get(
+            "HL_WS_REQUEST_INTERVAL_MS",
+            &["HIP3_WS_REQUEST_INTERVAL_MS"],
+        ) {
+            config.ws_request_min_interval = duration(
+                "HL_WS_REQUEST_INTERVAL_MS",
+                value,
+                DurationUnit::Milliseconds,
+            )?;
+        }
+        if let Some(value) = get("HL_WS_REQUEST_BURST", &["HIP3_WS_REQUEST_BURST"]) {
+            config.ws_request_burst = positive_number("HL_WS_REQUEST_BURST", value)?;
+        }
+        if let Some(value) = get("HL_RECONNECT_BACKOFF_MS", &["HIP3_RECONNECT_BACKOFF_MS"]) {
+            config.reconnect_backoff.initial =
+                duration("HL_RECONNECT_BACKOFF_MS", value, DurationUnit::Milliseconds)?;
+        }
+        if let Some(value) = get(
+            "HL_RECONNECT_BACKOFF_MAX_MS",
+            &["HIP3_RECONNECT_BACKOFF_MAX_MS"],
+        ) {
+            config.reconnect_backoff.max = duration(
+                "HL_RECONNECT_BACKOFF_MAX_MS",
+                value,
+                DurationUnit::Milliseconds,
+            )?;
+        }
+        if config.reconnect_backoff.max < config.reconnect_backoff.initial {
+            return Err(ConfigError::InvalidValue {
+                key: "HL_RECONNECT_BACKOFF_MAX_MS",
+                value: config.reconnect_backoff.max.as_millis().to_string(),
+                expected: "at least the initial backoff",
+            });
+        }
+        if let Some(value) = get("HL_FEED_LIVE", &["HL_LIVE", "HIP3_FEED_LIVE"]) {
+            config.live = boolean("HL_FEED_LIVE", value)?;
+        }
         config.validate_security()?;
         Ok(config)
     }
 
-    pub fn metadata_refresh_secs(&self) -> u64 { self.metadata_refresh.as_secs() }
-    pub fn heartbeat_timeout_secs(&self) -> u64 { self.heartbeat_timeout.as_secs() }
-    pub fn max_event_age_secs(&self) -> u64 { self.max_event_age.as_secs() }
-    pub fn is_live(&self) -> bool { self.live }
+    pub fn metadata_refresh_secs(&self) -> u64 {
+        self.metadata_refresh.as_secs()
+    }
+    pub fn heartbeat_timeout_secs(&self) -> u64 {
+        self.heartbeat_timeout.as_secs()
+    }
+    pub fn max_event_age_secs(&self) -> u64 {
+        self.max_event_age.as_secs()
+    }
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+}
+
+fn parse_journal_ready_percent(value: String) -> Result<u8, ConfigError> {
+    let parsed: u8 = number("HL_JOURNAL_READY_PERCENT", value.clone())?;
+    if !(1..=100).contains(&parsed) {
+        return Err(ConfigError::InvalidValue {
+            key: "HL_JOURNAL_READY_PERCENT",
+            value,
+            expected: "an integer from 1 through 100",
+        });
+    }
+    Ok(parsed)
 }
 
 fn get(canonical: &'static str, aliases: &[&str]) -> Option<String> {
-    env::var(canonical).ok().or_else(|| aliases.iter().find_map(|key| env::var(key).ok()))
+    env::var(canonical)
+        .ok()
+        .or_else(|| aliases.iter().find_map(|key| env::var(key).ok()))
 }
 
 fn nonempty(key: &'static str, value: String) -> Result<String, ConfigError> {
-    if value.trim().is_empty() { Err(ConfigError::InvalidValue { key, value, expected: "a non-empty value" }) } else { Ok(value) }
+    if value.trim().is_empty() {
+        Err(ConfigError::InvalidValue {
+            key,
+            value,
+            expected: "a non-empty value",
+        })
+    } else {
+        Ok(value)
+    }
 }
 
-fn number<T: FromStr<Err = std::num::ParseIntError>>(key: &'static str, value: String) -> Result<T, ConfigError> {
-    value.trim().parse().map_err(|source| ConfigError::InvalidNumber { key, value, source })
+fn number<T: FromStr<Err = std::num::ParseIntError>>(
+    key: &'static str,
+    value: String,
+) -> Result<T, ConfigError> {
+    value
+        .trim()
+        .parse()
+        .map_err(|source| ConfigError::InvalidNumber { key, value, source })
 }
 
 fn positive_number<T>(key: &'static str, value: String) -> Result<T, ConfigError>
-where T: FromStr<Err = std::num::ParseIntError> + PartialEq + From<u8>,
+where
+    T: FromStr<Err = std::num::ParseIntError> + PartialEq + From<u8>,
 {
     let parsed: T = number(key, value.clone())?;
-    if parsed == T::from(0) { return Err(ConfigError::InvalidValue { key, value, expected: "a positive integer" }); }
+    if parsed == T::from(0) {
+        return Err(ConfigError::InvalidValue {
+            key,
+            value,
+            expected: "a positive integer",
+        });
+    }
     Ok(parsed)
 }
 
@@ -213,20 +360,77 @@ fn boolean(key: &'static str, value: String) -> Result<bool, ConfigError> {
     }
 }
 
-enum DurationUnit { Milliseconds, Seconds }
+enum DurationUnit {
+    Milliseconds,
+    Seconds,
+}
 
-fn seconds(key: &'static str, value: String) -> Result<Duration, ConfigError> { duration(key, value, DurationUnit::Seconds) }
+fn seconds(key: &'static str, value: String) -> Result<Duration, ConfigError> {
+    duration(key, value, DurationUnit::Seconds)
+}
 
-fn duration(key: &'static str, value: String, default_unit: DurationUnit) -> Result<Duration, ConfigError> {
+fn duration(
+    key: &'static str,
+    value: String,
+    default_unit: DurationUnit,
+) -> Result<Duration, ConfigError> {
     let raw = value.trim().to_ascii_lowercase();
-    if raw.is_empty() { return Err(ConfigError::InvalidDuration { key, value }); }
-    let (digits, multiplier) = if let Some(v) = raw.strip_suffix("ms") { (v, 1u64) }
-    else if let Some(v) = raw.strip_suffix('s') { (v, 1_000) }
-    else if let Some(v) = raw.strip_suffix('m') { (v, 60_000) }
-    else if let Some(v) = raw.strip_suffix('h') { (v, 3_600_000) }
-    else { (raw.as_str(), match default_unit { DurationUnit::Milliseconds => 1, DurationUnit::Seconds => 1_000 }) };
-    let amount: u64 = digits.parse().map_err(|_| ConfigError::InvalidDuration { key, value: value.clone() })?;
-    if amount == 0 { return Err(ConfigError::InvalidDuration { key, value }); }
-    let millis = amount.checked_mul(multiplier).ok_or_else(|| ConfigError::InvalidDuration { key, value: value.clone() })?;
+    if raw.is_empty() {
+        return Err(ConfigError::InvalidDuration { key, value });
+    }
+    let (digits, multiplier) = if let Some(v) = raw.strip_suffix("ms") {
+        (v, 1u64)
+    } else if let Some(v) = raw.strip_suffix('s') {
+        (v, 1_000)
+    } else if let Some(v) = raw.strip_suffix('m') {
+        (v, 60_000)
+    } else if let Some(v) = raw.strip_suffix('h') {
+        (v, 3_600_000)
+    } else {
+        (
+            raw.as_str(),
+            match default_unit {
+                DurationUnit::Milliseconds => 1,
+                DurationUnit::Seconds => 1_000,
+            },
+        )
+    };
+    let amount: u64 = digits.parse().map_err(|_| ConfigError::InvalidDuration {
+        key,
+        value: value.clone(),
+    })?;
+    if amount == 0 {
+        return Err(ConfigError::InvalidDuration { key, value });
+    }
+    let millis = amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| ConfigError::InvalidDuration {
+            key,
+            value: value.clone(),
+        })?;
     Ok(Duration::from_millis(millis))
+}
+
+#[cfg(test)]
+mod persistence_readiness_config_tests {
+    use super::{parse_journal_ready_percent, ConfigError, FeedConfig};
+
+    #[test]
+    fn journal_readiness_percent_defaults_to_ninety_and_is_strictly_bounded() {
+        assert_eq!(FeedConfig::default().journal_ready_percent, 90);
+        assert_eq!(parse_journal_ready_percent("1".to_owned()).unwrap(), 1);
+        assert_eq!(parse_journal_ready_percent("100".to_owned()).unwrap(), 100);
+        assert!(matches!(
+            parse_journal_ready_percent("0".to_owned()),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            parse_journal_ready_percent("101".to_owned()),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+        assert!(matches!(
+            parse_journal_ready_percent("90.0".to_owned()),
+            Err(ConfigError::InvalidNumber { .. })
+        ));
+    }
 }

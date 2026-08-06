@@ -6,9 +6,12 @@
 //! back to their JSON lexical representation) to make test and proxy feeds useful.
 
 use hip3_types::MarketKey;
-use serde::{de::DeserializeOwned, Deserialize, Deserializer};
-use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use serde::{
+    de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
+use serde_json::{value::RawValue, Map, Value};
+use std::{collections::BTreeMap, fmt};
 use thiserror::Error;
 
 /// A decoded websocket envelope.  `channel` is retained verbatim so callers can
@@ -97,29 +100,86 @@ pub struct DexAssetCtx {
 /// `extra` for forward compatibility.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct AssetContext {
-    #[serde(rename = "dayNtlVlm", alias = "day_ntl_vlm", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "dayNtlVlm",
+        alias = "day_ntl_vlm",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub day_ntl_vlm: Option<String>,
-    #[serde(rename = "funding", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "funding",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub funding: Option<String>,
-    #[serde(rename = "impactPxs", alias = "impact_pxs", default, deserialize_with = "deserialize_optional_string_vec")]
+    #[serde(
+        rename = "impactPxs",
+        alias = "impact_pxs",
+        default,
+        deserialize_with = "deserialize_optional_string_vec"
+    )]
     pub impact_pxs: Option<Vec<String>>,
-    #[serde(rename = "markPx", alias = "mark_px", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "markPx",
+        alias = "mark_px",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub mark_px: Option<String>,
-    #[serde(rename = "midPx", alias = "mid_px", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "midPx",
+        alias = "mid_px",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub mid_px: Option<String>,
-    #[serde(rename = "oraclePx", alias = "oracle_px", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "oraclePx",
+        alias = "oracle_px",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub oracle_px: Option<String>,
-    #[serde(rename = "openInterest", alias = "open_interest", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "openInterest",
+        alias = "open_interest",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub open_interest: Option<String>,
-    #[serde(rename = "prevDayPx", alias = "prev_day_px", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "prevDayPx",
+        alias = "prev_day_px",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub prev_day_px: Option<String>,
-    #[serde(rename = "premium", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "premium",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub premium: Option<String>,
-    #[serde(rename = "dayBaseVlm", alias = "day_base_vlm", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "dayBaseVlm",
+        alias = "day_base_vlm",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub day_base_vlm: Option<String>,
-    #[serde(rename = "basis", default, deserialize_with = "deserialize_optional_string")]
+    #[serde(
+        rename = "basis",
+        default,
+        deserialize_with = "deserialize_optional_string"
+    )]
     pub basis: Option<String>,
-    #[serde(rename = "lastUpdate", alias = "last_update", default, deserialize_with = "deserialize_optional_u64")]
+    #[serde(
+        rename = "lastUpdate",
+        alias = "last_update",
+        default,
+        deserialize_with = "deserialize_optional_u64"
+    )]
     pub last_update: Option<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -180,16 +240,104 @@ pub struct ActiveAssetCtxPayload {
     pub time: Option<u64>,
 }
 
+struct BorrowedEnvelope<'a> {
+    channel: Option<&'a RawValue>,
+    data: Option<&'a RawValue>,
+}
+
+enum EnvelopeField {
+    Channel,
+    Data,
+    Other,
+}
+
+struct EnvelopeFieldVisitor;
+
+impl<'de> Visitor<'de> for EnvelopeFieldVisitor {
+    type Value = EnvelopeField;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a websocket envelope field")
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(match value {
+            "channel" => EnvelopeField::Channel,
+            "data" => EnvelopeField::Data,
+            _ => EnvelopeField::Other,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for EnvelopeField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_identifier(EnvelopeFieldVisitor)
+    }
+}
+
+struct BorrowedEnvelopeVisitor;
+
+impl<'de> Visitor<'de> for BorrowedEnvelopeVisitor {
+    type Value = BorrowedEnvelope<'de>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a websocket JSON object")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut channel = None;
+        let mut data = None;
+        while let Some(key) = map.next_key::<EnvelopeField>()? {
+            match key {
+                EnvelopeField::Channel => channel = Some(map.next_value()?),
+                EnvelopeField::Data => data = Some(map.next_value()?),
+                EnvelopeField::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(BorrowedEnvelope { channel, data })
+    }
+}
+
+impl<'de> Deserialize<'de> for BorrowedEnvelope<'de> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(BorrowedEnvelopeVisitor)
+    }
+}
+
+fn decode_envelope(text: &str) -> Result<BorrowedEnvelope<'_>, DecodeError> {
+    serde_json::from_str(text).map_err(|error| {
+        if !text.trim_start().starts_with('{') && serde_json::from_str::<&RawValue>(text).is_ok() {
+            DecodeError::InvalidEnvelope
+        } else {
+            DecodeError::InvalidJson(error.to_string())
+        }
+    })
+}
+
 /// Decode one complete text websocket frame.
 pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
-    let value: Value = serde_json::from_str(text).map_err(|error| DecodeError::InvalidJson(error.to_string()))?;
-    let object = value.as_object().ok_or(DecodeError::InvalidEnvelope)?;
-    let channel = object
-        .get("channel")
-        .and_then(Value::as_str)
-        .ok_or(DecodeError::MissingChannel)?
-        .to_owned();
-    let data = object.get("data").cloned().ok_or_else(|| malformed(&channel, "missing data"))?;
+    let envelope = decode_envelope(text)?;
+    let channel = envelope
+        .channel
+        .and_then(|channel| serde_json::from_str::<String>(channel.get()).ok())
+        .ok_or(DecodeError::MissingChannel)?;
+    let data = envelope
+        .data
+        .ok_or_else(|| malformed(&channel, "missing data"))?;
     let payload = match channel.as_str() {
         "subscriptionResponse" => parse_subscription_response(&channel, data),
         "allMids" => parse::<AllMidsPayload>(&channel, data),
@@ -197,19 +345,31 @@ pub fn decode_frame(text: &str) -> Result<DecodedFrame, DecodeError> {
         "l2Book" => parse::<L2BookPayload>(&channel, data),
         "trades" => parse_trades(&channel, data),
         "activeAssetCtx" => parse_active(&channel, data),
-        _ => Ok(DecodedPayload::Unknown(data)),
+        _ => serde_json::from_str(data.get())
+            .map(DecodedPayload::Unknown)
+            .map_err(|error| malformed(&channel, error.to_string())),
     }?;
-    Ok(DecodedFrame { channel, data: payload })
+    Ok(DecodedFrame {
+        channel,
+        data: payload,
+    })
 }
 
 /// Alias useful to runtimes that call websocket payloads messages.
-pub fn decode_message(text: &str) -> Result<DecodedFrame, DecodeError> { decode_frame(text) }
+pub fn decode_message(text: &str) -> Result<DecodedFrame, DecodeError> {
+    decode_frame(text)
+}
 
-fn parse_subscription_response(channel: &str, data: Value) -> Result<DecodedPayload, DecodeError> {
-    let mut response = serde_json::from_value::<SubscriptionResponse>(data)
+fn parse_subscription_response(
+    channel: &str,
+    data: &RawValue,
+) -> Result<DecodedPayload, DecodeError> {
+    let mut response = serde_json::from_str::<SubscriptionResponse>(data.get())
         .map_err(|error| malformed(channel, error.to_string()))?;
     if let Some(subscription) = response.subscription.take() {
-        response.subscription = Some(canonicalize_subscription(subscription).map_err(|reason| malformed(channel, reason))?);
+        response.subscription = Some(
+            canonicalize_subscription(subscription).map_err(|reason| malformed(channel, reason))?,
+        );
     }
     Ok(DecodedPayload::SubscriptionResponse(response))
 }
@@ -273,7 +433,8 @@ pub(crate) fn canonicalize_subscription(value: Value) -> Result<Value, String> {
                 Some(Value::String(dex)) if valid_dex(&dex) => Some(dex),
                 Some(_) => return Err("subscription market DEX is malformed".to_owned()),
             };
-            let canonical_coin = canonicalize_market_coin(&coin, dex.as_deref(), kind == "activeAssetCtx")?;
+            let canonical_coin =
+                canonicalize_market_coin(&coin, dex.as_deref(), kind == "activeAssetCtx")?;
             Ok(json_object([
                 ("type", Value::String(kind)),
                 ("coin", Value::String(canonical_coin)),
@@ -298,8 +459,11 @@ fn validate_l2book_options(object: &mut Map<String, Value>) -> Result<(), String
     Ok(())
 }
 
-
-fn reject_unknown_fields(object: &Map<String, Value>, allowed: &[&str], kind: &str) -> Result<(), String> {
+fn reject_unknown_fields(
+    object: &Map<String, Value>,
+    allowed: &[&str],
+    kind: &str,
+) -> Result<(), String> {
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(format!("{kind} subscription has unexpected fields"));
     }
@@ -307,10 +471,17 @@ fn reject_unknown_fields(object: &Map<String, Value>, allowed: &[&str], kind: &s
 }
 
 fn valid_dex(dex: &str) -> bool {
-    !dex.trim().is_empty() && dex == dex.trim() && !dex.chars().any(char::is_whitespace) && !dex.contains(':')
+    !dex.trim().is_empty()
+        && dex == dex.trim()
+        && !dex.chars().any(char::is_whitespace)
+        && !dex.contains(':')
 }
 
-fn canonicalize_market_coin(coin: &str, dex: Option<&str>, active_context: bool) -> Result<String, String> {
+fn canonicalize_market_coin(
+    coin: &str,
+    dex: Option<&str>,
+    active_context: bool,
+) -> Result<String, String> {
     let canonical = match (coin.split_once(':'), dex) {
         (Some((coin_dex, _)), Some(dex)) if coin_dex != dex => {
             return Err("subscription market DEX conflicts with coin".to_owned());
@@ -347,53 +518,70 @@ fn validate_market_coin(coin: &str, active_context: bool) -> Result<(), String> 
 }
 
 fn json_object<const N: usize>(entries: [(&str, Value); N]) -> Value {
-    Value::Object(entries.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
+    Value::Object(
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
 }
 
-fn parse<T>(channel: &str, data: Value) -> Result<DecodedPayload, DecodeError>
+fn parse<T>(channel: &str, data: &RawValue) -> Result<DecodedPayload, DecodeError>
 where
     T: DeserializeOwned,
     DecodedPayload: From<T>,
 {
-    serde_json::from_value::<T>(data)
+    serde_json::from_str::<T>(data.get())
         .map(DecodedPayload::from)
         .map_err(|error| malformed(channel, error.to_string()))
 }
 
-fn parse_all_dexs(channel: &str, data: Value) -> Result<DecodedPayload, DecodeError> {
-    let (entries, time) = match data {
-        Value::Array(_) => (
-            serde_json::from_value::<Vec<DexAssetCtx>>(data)
+fn parse_all_dexs(channel: &str, data: &RawValue) -> Result<DecodedPayload, DecodeError> {
+    let (entries, time) = match data.get().trim_start().as_bytes().first() {
+        Some(b'[') => (
+            serde_json::from_str::<Vec<DexAssetCtx>>(data.get())
                 .map_err(|error| malformed(channel, error.to_string()))?,
             None,
         ),
-        Value::Object(mut object) => {
+        Some(b'{') => {
+            let mut object = serde_json::from_str::<BTreeMap<String, &RawValue>>(data.get())
+                .map_err(|error| malformed(channel, error.to_string()))?;
             let time = object
                 .remove("time")
-                .map(|value| serde_json::from_value::<Option<u64>>(value).map_err(|error| malformed(channel, error.to_string())))
+                .map(|value| {
+                    serde_json::from_str::<Option<u64>>(value.get())
+                        .map_err(|error| malformed(channel, error.to_string()))
+                })
                 .transpose()?
                 .flatten();
-            let ctxs = object
-                .remove("ctxs")
-                .and_then(|value| value.as_object().cloned())
-                .unwrap_or_else(|| object.clone());
+            let ctxs = match object.remove("ctxs") {
+                Some(value) => serde_json::from_str::<BTreeMap<String, &RawValue>>(value.get())
+                    .unwrap_or(object),
+                None => object,
+            };
             let entries = ctxs
                 .into_iter()
                 .map(|(dex, value)| {
-                    let ctxs = serde_json::from_value::<Vec<AssetContext>>(value)
+                    let ctxs = serde_json::from_str::<Vec<AssetContext>>(value.get())
                         .map_err(|error| malformed(channel, error.to_string()))?;
-                    Ok(DexAssetCtx { dex: (!dex.is_empty()).then_some(dex), ctxs })
+                    Ok(DexAssetCtx {
+                        dex: (!dex.is_empty()).then_some(dex),
+                        ctxs,
+                    })
                 })
                 .collect::<Result<Vec<_>, DecodeError>>()?;
             (entries, time)
         }
         _ => return Err(malformed(channel, "expected array or object payload")),
     };
-    Ok(DecodedPayload::AllDexsAssetCtxs(AllDexsAssetCtxsPayload { entries, time }))
+    Ok(DecodedPayload::AllDexsAssetCtxs(AllDexsAssetCtxsPayload {
+        entries,
+        time,
+    }))
 }
 
-fn parse_active(channel: &str, data: Value) -> Result<DecodedPayload, DecodeError> {
-    let payload = serde_json::from_value::<ActiveAssetCtxPayload>(data)
+fn parse_active(channel: &str, data: &RawValue) -> Result<DecodedPayload, DecodeError> {
+    let payload = serde_json::from_str::<ActiveAssetCtxPayload>(data.get())
         .map_err(|error| malformed(channel, error.to_string()))?;
     validate_active_identity(channel, &payload.coin)?;
     Ok(DecodedPayload::ActiveAssetCtx(Box::new(payload)))
@@ -401,33 +589,58 @@ fn parse_active(channel: &str, data: Value) -> Result<DecodedPayload, DecodeErro
 
 fn validate_active_identity(channel: &str, coin: &str) -> Result<(), DecodeError> {
     if coin.trim() != coin || coin.is_empty() || coin.chars().any(char::is_whitespace) {
-        return Err(malformed(channel, "activeAssetCtx coin identity is malformed"));
+        return Err(malformed(
+            channel,
+            "activeAssetCtx coin identity is malformed",
+        ));
     }
     match coin.split_once(':') {
         Some((dex, name)) if !dex.is_empty() && !name.is_empty() && !name.contains(':') => Ok(()),
-        Some(_) => Err(malformed(channel, "activeAssetCtx coin identity is ambiguous")),
+        Some(_) => Err(malformed(
+            channel,
+            "activeAssetCtx coin identity is ambiguous",
+        )),
         None if !coin.starts_with('@') => Ok(()),
-        None => Err(malformed(channel, "activeAssetCtx requires a perpetual market identity")),
+        None => Err(malformed(
+            channel,
+            "activeAssetCtx requires a perpetual market identity",
+        )),
     }
 }
 
-fn parse_trades(channel: &str, data: Value) -> Result<DecodedPayload, DecodeError> {
-    let trades = serde_json::from_value::<Vec<TradePayload>>(data)
+fn parse_trades(channel: &str, data: &RawValue) -> Result<DecodedPayload, DecodeError> {
+    let trades = serde_json::from_str::<Vec<TradePayload>>(data.get())
         .map_err(|error| malformed(channel, error.to_string()))?;
     Ok(DecodedPayload::Trades(TradesPayload { trades }))
 }
 
-
-
 fn malformed(channel: &str, reason: impl Into<String>) -> DecodeError {
-    DecodeError::Malformed { channel: channel.to_owned(), reason: reason.into() }
+    DecodeError::Malformed {
+        channel: channel.to_owned(),
+        reason: reason.into(),
+    }
 }
 
-
-impl From<SubscriptionResponse> for DecodedPayload { fn from(value: SubscriptionResponse) -> Self { Self::SubscriptionResponse(value) } }
-impl From<AllMidsPayload> for DecodedPayload { fn from(value: AllMidsPayload) -> Self { Self::AllMids(value) } }
-impl From<L2BookPayload> for DecodedPayload { fn from(value: L2BookPayload) -> Self { Self::L2Book(value) } }
-impl From<ActiveAssetCtxPayload> for DecodedPayload { fn from(value: ActiveAssetCtxPayload) -> Self { Self::ActiveAssetCtx(Box::new(value)) } }
+impl From<SubscriptionResponse> for DecodedPayload {
+    fn from(value: SubscriptionResponse) -> Self {
+        Self::SubscriptionResponse(value)
+    }
+}
+impl From<AllMidsPayload> for DecodedPayload {
+    fn from(value: AllMidsPayload) -> Self {
+        Self::AllMids(value)
+    }
+}
+impl From<L2BookPayload> for DecodedPayload {
+    fn from(value: L2BookPayload) -> Self {
+        Self::L2Book(value)
+    }
+}
+impl From<ActiveAssetCtxPayload> for DecodedPayload {
+    fn from(value: ActiveAssetCtxPayload) -> Self {
+        Self::ActiveAssetCtx(Box::new(value))
+    }
+}
 
 fn deserialize_string_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
 where
@@ -454,7 +667,10 @@ where
     D: Deserializer<'de>,
 {
     let value = Option::<Value>::deserialize(deserializer)?;
-    value.map(wire_string).transpose().map_err(serde::de::Error::custom)
+    value
+        .map(wire_string)
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 fn deserialize_optional_string_vec<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
@@ -463,7 +679,12 @@ where
 {
     let value = Option::<Vec<Value>>::deserialize(deserializer)?;
     value
-        .map(|values| values.into_iter().map(wire_string).collect::<Result<Vec<_>, _>>())
+        .map(|values| {
+            values
+                .into_iter()
+                .map(wire_string)
+                .collect::<Result<Vec<_>, _>>()
+        })
         .transpose()
         .map_err(serde::de::Error::custom)
 }
@@ -475,8 +696,12 @@ where
     let value = Option::<Value>::deserialize(deserializer)?;
     value
         .map(|value| match value {
-            Value::Number(number) => number.as_u64().ok_or_else(|| "expected an unsigned integer".to_owned()),
-            Value::String(string) => string.parse::<u64>().map_err(|_| "expected an unsigned integer string".to_owned()),
+            Value::Number(number) => number
+                .as_u64()
+                .ok_or_else(|| "expected an unsigned integer".to_owned()),
+            Value::String(string) => string
+                .parse::<u64>()
+                .map_err(|_| "expected an unsigned integer string".to_owned()),
             _ => Err("expected an unsigned integer".to_owned()),
         })
         .transpose()
@@ -493,7 +718,84 @@ fn wire_string(value: Value) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_frame, DecodedPayload};
+    use super::{decode_frame, DecodeError, DecodedPayload};
+
+    #[test]
+    fn decodes_recognized_payload_without_envelope_order_assumptions() {
+        let frame = decode_frame(
+            r#"{"data":{"mids":{"HYPE":"42.5"},"time":"7"},"ignored":{"large":[1,2,3]},"channel":"allMids"}"#,
+        )
+        .expect("recognized payload should decode");
+
+        assert_eq!(frame.channel, "allMids");
+        let DecodedPayload::AllMids(payload) = frame.data else {
+            panic!("expected allMids payload");
+        };
+        assert_eq!(payload.mids.get("HYPE").map(String::as_str), Some("42.5"));
+        assert_eq!(payload.time, Some(7));
+    }
+
+    #[test]
+    fn preserves_unknown_payload_as_owned_json() {
+        let frame = decode_frame(
+            r#"{"channel":"futureChannel","data":{"nested":[1,{"value":true}]},"ignored":null}"#,
+        )
+        .expect("unknown channel envelope should decode");
+
+        assert_eq!(
+            frame.data,
+            DecodedPayload::Unknown(serde_json::json!({"nested":[1,{"value":true}]}))
+        );
+    }
+
+    #[test]
+    fn reports_recognized_payload_failures_as_malformed() {
+        let error = decode_frame(r#"{"channel":"l2Book","data":{"coin":"HYPE","levels":"bad"}}"#)
+            .expect_err("malformed recognized payload must fail");
+
+        assert!(matches!(
+            error,
+            DecodeError::Malformed { ref channel, .. } if channel == "l2Book"
+        ));
+    }
+
+    #[test]
+    fn preserves_missing_data_and_envelope_error_categories() {
+        assert_eq!(
+            decode_frame(r#"{"channel":"allMids"}"#).expect_err("missing data must fail"),
+            DecodeError::Malformed {
+                channel: "allMids".to_owned(),
+                reason: "missing data".to_owned(),
+            }
+        );
+        assert_eq!(
+            decode_frame(r#"{"data":{}}"#).expect_err("missing channel must fail"),
+            DecodeError::MissingChannel
+        );
+        assert_eq!(
+            decode_frame(r#"{"channel":null,"data":{}}"#)
+                .expect_err("non-string channel must fail"),
+            DecodeError::MissingChannel
+        );
+        assert_eq!(
+            decode_frame(r#"["not","an","envelope"]"#).expect_err("non-object JSON must fail"),
+            DecodeError::InvalidEnvelope
+        );
+        assert!(matches!(
+            decode_frame(r#"{"channel":"allMids","data":"#).expect_err("invalid JSON must fail"),
+            DecodeError::InvalidJson(_)
+        ));
+    }
+
+    #[test]
+    fn retains_last_duplicate_envelope_fields() {
+        let frame = decode_frame(
+            r#"{"channel":null,"channel":"allMids","data":null,"data":{"mids":{"HYPE":"1"}}}"#,
+        )
+        .expect("last duplicate envelope fields should win");
+
+        assert!(matches!(frame.data, DecodedPayload::AllMids(_)));
+    }
 
     #[test]
     fn decodes_current_all_dex_context_object_shape() {
@@ -544,7 +846,10 @@ mod tests {
         let DecodedPayload::SubscriptionResponse(response) = frame.data else {
             panic!("expected subscription response");
         };
-        assert_eq!(response.subscription, Some(serde_json::json!({ "type": "l2Book", "coin": "xyz:BTC" })));
+        assert_eq!(
+            response.subscription,
+            Some(serde_json::json!({ "type": "l2Book", "coin": "xyz:BTC" }))
+        );
     }
 
     #[test]
@@ -557,7 +862,8 @@ mod tests {
                     "subscription": { "type": channel, "coin": "BASED", "dex": "hyna" }
                 }
             });
-            let decoded = decode_frame(&frame.to_string()).expect("HIP-3 acknowledgement should decode");
+            let decoded =
+                decode_frame(&frame.to_string()).expect("HIP-3 acknowledgement should decode");
             let DecodedPayload::SubscriptionResponse(response) = decoded.data else {
                 panic!("expected subscription response");
             };
@@ -577,7 +883,10 @@ mod tests {
         let DecodedPayload::SubscriptionResponse(response) = frame.data else {
             panic!("expected subscription response");
         };
-        assert_eq!(response.subscription, Some(serde_json::json!({ "type": "l2Book", "coin": "HYPE" })));
+        assert_eq!(
+            response.subscription,
+            Some(serde_json::json!({ "type": "l2Book", "coin": "HYPE" }))
+        );
         let numeric = decode_frame(
             r#"{"channel":"subscriptionResponse","data":{"method":"subscribe","subscription":{"type":"l2Book","coin":"HYPE","nSigFigs":5,"mantissa":2.5,"fast":true}}}"#,
         )
@@ -585,7 +894,10 @@ mod tests {
         let DecodedPayload::SubscriptionResponse(response) = numeric.data else {
             panic!("expected subscription response");
         };
-        assert_eq!(response.subscription, Some(serde_json::json!({ "type": "l2Book", "coin": "HYPE" })));
+        assert_eq!(
+            response.subscription,
+            Some(serde_json::json!({ "type": "l2Book", "coin": "HYPE" }))
+        );
     }
 
     #[test]
