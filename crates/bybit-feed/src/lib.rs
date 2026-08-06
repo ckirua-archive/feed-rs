@@ -22,7 +22,9 @@ use bybit_types::{JournalSource, MarketKind, SymbolRegistry};
 pub use config::{ConfigError, FeedConfig, DEFAULT_FEED_PORT, DEFAULT_HEALTH_PORT};
 pub use core::{FeedCore, FeedCoreError, FeedHealth, Readiness};
 pub use health::HealthServer;
-pub use normalize::{normalize_public_update, normalize_ticker, normalize_trades, NormalizeError};
+pub use normalize::{
+    normalize_orderbook, normalize_public_update, normalize_ticker, normalize_trades, NormalizeError,
+};
 use persistence::{FanoutSink, PersistenceConfig, ReqwestClickHouseTransport};
 use projection::{encode_instruments_json_each_rows, ClickHouseConfig};
 pub use server::FeedServer;
@@ -325,6 +327,7 @@ fn public_received_at_ms(update: &PublicUpdate) -> Option<u64> {
     match update {
         PublicUpdate::Trades(value) => Some(value.received_at_ms),
         PublicUpdate::Ticker(value) => Some(value.received_at_ms),
+        PublicUpdate::Orderbook(value) => Some(value.received_at_ms),
         PublicUpdate::Subscription(_) | PublicUpdate::Pong | PublicUpdate::Unknown { .. } => None,
     }
 }
@@ -356,8 +359,8 @@ mod tests {
         )
         .unwrap()
         .expect("linear markets exist");
-        // Two channels (publicTrade + tickers) per market, nothing else.
-        assert_eq!(linear.desired().len(), 4);
+        // Three channels (publicTrade + tickers + orderbook.1) per market.
+        assert_eq!(linear.desired().len(), 6);
         assert!(linear
             .desired()
             .iter()
@@ -369,14 +372,17 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(topics.contains(&"publicTrade.BTCUSDT".to_owned()));
         assert!(topics.contains(&"tickers.ETHUSDT".to_owned()));
-        assert!(topics
-            .iter()
-            .all(|topic| { topic.starts_with("publicTrade.") || topic.starts_with("tickers.") }));
+        assert!(topics.contains(&"orderbook.1.BTCUSDT".to_owned()));
+        assert!(topics.iter().all(|topic| {
+            topic.starts_with("publicTrade.")
+                || topic.starts_with("tickers.")
+                || topic.starts_with("orderbook.1.")
+        }));
 
         let spot = category_session(bybit_feed_ws::SPOT_WS_ENDPOINT, &registry, MarketKind::Spot)
             .unwrap()
             .expect("spot markets exist");
-        assert_eq!(spot.desired().len(), 2);
+        assert_eq!(spot.desired().len(), 3);
 
         let linear_only =
             SymbolRegistry::from_metadata([MetadataSymbol::linear("BTCUSDT", "linear")]).unwrap();

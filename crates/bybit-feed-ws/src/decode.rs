@@ -37,6 +37,19 @@ pub struct TickerTopicUpdate {
     pub received_at_ms: u64,
 }
 
+/// One decoded `orderbook.1.*` snapshot or delta (one level per side).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OrderbookTopicUpdate {
+    pub symbol: String,
+    pub bids: Vec<(f64, f64)>,
+    pub asks: Vec<(f64, f64)>,
+    pub update_id: Option<u64>,
+    pub sequence: Option<u64>,
+    pub snapshot: bool,
+    pub exchange_ts_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
 /// Operational acknowledgement for `subscribe` / `unsubscribe` requests.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubscriptionAck {
@@ -53,6 +66,7 @@ pub enum PublicUpdate {
     Pong,
     Trades(TradeTopicUpdate),
     Ticker(TickerTopicUpdate),
+    Orderbook(OrderbookTopicUpdate),
     Unknown { topic: Option<String>, data: Value },
 }
 
@@ -109,6 +123,9 @@ pub fn decode_public_value(value: Value, received_at_ms: u64) -> Result<PublicUp
     }
     if let Some(symbol) = topic.strip_prefix("tickers.") {
         return parse_ticker(object, &topic, symbol, received_at_ms);
+    }
+    if let Some(symbol) = topic.strip_prefix("orderbook.1.") {
+        return parse_orderbook(object, &topic, symbol, received_at_ms);
     }
     Ok(PublicUpdate::Unknown {
         topic: Some(topic),
@@ -183,6 +200,57 @@ fn parse_ticker(
         exchange_ts_ms: number_u64(object.get("ts")),
         received_at_ms,
     }))
+}
+
+fn parse_orderbook(
+    object: &Map<String, Value>,
+    topic: &str,
+    symbol: &str,
+    received_at_ms: u64,
+) -> Result<PublicUpdate, DecodeError> {
+    if symbol.trim().is_empty() {
+        return Err(malformed(topic, "topic has no symbol"));
+    }
+    let data = object
+        .get("data")
+        .and_then(Value::as_object)
+        .ok_or_else(|| malformed(topic, "data must be an object"))?;
+    Ok(PublicUpdate::Orderbook(OrderbookTopicUpdate {
+        symbol: symbol.to_owned(),
+        bids: parse_levels(data, "b", topic)?,
+        asks: parse_levels(data, "a", topic)?,
+        update_id: number_u64(data.get("u")),
+        sequence: number_u64(data.get("seq")),
+        snapshot: object.get("type").and_then(Value::as_str) != Some("delta"),
+        exchange_ts_ms: number_u64(object.get("ts")),
+        received_at_ms,
+    }))
+}
+
+fn parse_levels(
+    data: &Map<String, Value>,
+    key: &str,
+    topic: &str,
+) -> Result<Vec<(f64, f64)>, DecodeError> {
+    let Some(rows) = data.get(key).and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut levels = Vec::with_capacity(rows.len().min(1));
+    for row in rows.iter().take(1) {
+        let pair = row
+            .as_array()
+            .ok_or_else(|| malformed(topic, "orderbook level must be [price, size]"))?;
+        let price = pair
+            .first()
+            .and_then(number)
+            .ok_or_else(|| malformed(topic, "missing orderbook price"))?;
+        let size = pair
+            .get(1)
+            .and_then(number)
+            .ok_or_else(|| malformed(topic, "missing orderbook size"))?;
+        levels.push((price, size));
+    }
+    Ok(levels)
 }
 
 fn required_number(

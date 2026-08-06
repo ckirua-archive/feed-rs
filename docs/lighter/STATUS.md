@@ -72,8 +72,11 @@ https://apidocs.lighter.xyz/docs/rate-limits (fetched 2026-08-06).
   key as a server error; the docs do not enumerate error codes.
 - **`liquidation_trades`**: decoded alongside `trades` when present; presence
   on the public channel is assumed from docs, not observed.
-- **`order_book` full-depth channel**: TODO (deliberately excluded from the
-  first slice; top-of-book comes from `ticker`).
+- **`order_book` full-depth channel**: **skipped** for Wave 2 Lane F. STATUS
+  TODOs above are not cleared (ticker schema still unverified end-to-end;
+  no captured `order_book` fixtures). Keep top-of-book from `ticker` only
+  until a live capture validates both ticker and `order_book` payloads.
+  Revisit after that verification — do not enable uncapped full-depth books.
 - **`market_stats` / `candle` channels**: TODO, not subscribed.
 - **Funding rates / index prices**: TODO; likely `market_stats` or REST, not
   researched in this slice.

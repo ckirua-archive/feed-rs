@@ -18,10 +18,12 @@ fn stream_names_map_channels_per_market() {
     let spot_trades = SubscriptionKey::new(MarketKey::spot("BTCUSDT"), FeedChannel::Trades);
     let futures_ticker = SubscriptionKey::new(MarketKey::future("ETHUSDT"), FeedChannel::Ticker);
     let spot_ticker = SubscriptionKey::new(MarketKey::spot("ETHUSDT"), FeedChannel::Ticker);
+    let depth = SubscriptionKey::new(MarketKey::future("BTCUSDT"), FeedChannel::Depth5);
     assert_eq!(stream_name(&futures_trades).unwrap(), "btcusdt@aggTrade");
     assert_eq!(stream_name(&spot_trades).unwrap(), "btcusdt@trade");
     assert_eq!(stream_name(&futures_ticker).unwrap(), "ethusdt@bookTicker");
     assert_eq!(stream_name(&spot_ticker).unwrap(), "ethusdt@bookTicker");
+    assert_eq!(stream_name(&depth).unwrap(), "btcusdt@depth5@100ms");
     assert!(stream_name(&SubscriptionKey::new(
         MarketKey::new(MarketKind::Spot, " "),
         FeedChannel::Trades
@@ -123,6 +125,36 @@ fn decode_book_ticker_fixtures_for_both_markets() {
     assert_eq!(ticker.symbol, "BTCUSDT");
     assert_eq!(ticker.event_time_ms, Some(1_568_014_460_893));
     assert_eq!(ticker.transaction_time_ms, Some(1_568_014_460_891));
+}
+
+#[test]
+fn decode_depth5_partial_book_fixtures() {
+    use binance_feed_ws::DepthEvent;
+    let spot = r#"{"stream":"btcusdt@depth5@100ms","data":{"lastUpdateId":160,"bids":[["64999.9","3.1"]],"asks":[["65000.1","2.2"]]}}"#;
+    let BinanceUpdate::Depth(DepthEvent {
+        symbol,
+        bids,
+        asks,
+        update_id,
+        ..
+    }) = decode_combined_message(spot, 5).unwrap()
+    else {
+        panic!("expected depth5 update");
+    };
+    assert_eq!(symbol, "BTCUSDT");
+    assert_eq!(update_id, Some(160));
+    assert_eq!(bids, vec![(64_999.9, 3.1)]);
+    assert_eq!(asks, vec![(65_000.1, 2.2)]);
+
+    let futures = r#"{"stream":"ethusdt@depth5@100ms","data":{"e":"depthUpdate","E":1700000000400,"T":1700000000390,"s":"ETHUSDT","U":1,"u":2,"b":[["3500.0","1.5"]],"a":[["3500.5","0.8"]]}}"#;
+    let BinanceUpdate::Depth(depth) = decode_combined_message(futures, 6).unwrap() else {
+        panic!("expected futures depth5");
+    };
+    assert_eq!(depth.symbol, "ETHUSDT");
+    assert_eq!(depth.update_id, Some(2));
+    assert_eq!(depth.first_update_id, Some(1));
+    assert_eq!(depth.bids.len(), 1);
+    assert_eq!(depth.asks.len(), 1);
 }
 
 #[test]

@@ -8,6 +8,8 @@ pub const DEFAULT_FEED_PORT: u16 = 6403;
 pub const DEFAULT_HEALTH_PORT: u16 = 6404;
 /// Launch cap: at most 200 symbols total (futures first, spot as bounded fill).
 pub const DEFAULT_MAX_SYMBOLS: usize = 200;
+/// Depth5 only on the top-N majors within the symbol cap (volume-safe).
+pub const DEFAULT_DEPTH5_MAX_SYMBOLS: usize = binance_types::DEFAULT_DEPTH5_MAX_SYMBOLS;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -40,6 +42,8 @@ pub struct FeedConfig {
     pub metadata_refresh: Duration,
     /// Total symbol budget across futures and spot.
     pub max_symbols: usize,
+    /// How many capped symbols also subscribe to `@depth5@100ms` (majors-first).
+    pub depth5_max_symbols: usize,
     pub futures_max_instruments: Option<usize>,
     pub spot_max_pairs: usize,
     pub spot_enabled: bool,
@@ -75,6 +79,7 @@ impl fmt::Debug for FeedConfig {
             .field("spot_ws_url", &self.spot_ws_url)
             .field("metadata_refresh", &self.metadata_refresh)
             .field("max_symbols", &self.max_symbols)
+            .field("depth5_max_symbols", &self.depth5_max_symbols)
             .field("futures_max_instruments", &self.futures_max_instruments)
             .field("spot_max_pairs", &self.spot_max_pairs)
             .field("spot_enabled", &self.spot_enabled)
@@ -114,6 +119,7 @@ impl Default for FeedConfig {
             spot_ws_url: binance_feed_ws::SPOT_COMBINED_ENDPOINT.into(),
             metadata_refresh: Duration::from_secs(60),
             max_symbols: DEFAULT_MAX_SYMBOLS,
+            depth5_max_symbols: DEFAULT_DEPTH5_MAX_SYMBOLS,
             futures_max_instruments: None,
             spot_max_pairs: 0,
             spot_enabled: false,
@@ -169,6 +175,9 @@ impl FeedConfig {
         }
         if let Some(v) = get("BINANCE_MAX_SYMBOLS") {
             c.max_symbols = usize_value("BINANCE_MAX_SYMBOLS", v)?;
+        }
+        if let Some(v) = get("BINANCE_DEPTH5_MAX_SYMBOLS") {
+            c.depth5_max_symbols = usize_value("BINANCE_DEPTH5_MAX_SYMBOLS", v)?;
         }
         if let Some(v) = get("BINANCE_FUTURES_MAX_INSTRUMENTS") {
             c.futures_max_instruments = optional_usize("BINANCE_FUTURES_MAX_INSTRUMENTS", v)?;
@@ -324,7 +333,7 @@ fn boolean(key: &'static str, value: String) -> Result<bool, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{percent, FeedConfig, DEFAULT_FEED_PORT, DEFAULT_HEALTH_PORT};
+    use super::{percent, FeedConfig, DEFAULT_DEPTH5_MAX_SYMBOLS, DEFAULT_FEED_PORT, DEFAULT_HEALTH_PORT};
 
     #[test]
     fn defaults_match_launch_caps() {
@@ -334,6 +343,7 @@ mod tests {
         assert_eq!(config.feed_port, 6403);
         assert_eq!(config.health_port, 6404);
         assert_eq!(config.max_symbols, 200);
+        assert_eq!(config.depth5_max_symbols, DEFAULT_DEPTH5_MAX_SYMBOLS);
         assert!(!config.live, "BINANCE_FEED_LIVE must default to false");
         assert!(!config.spot_enabled);
         assert!(!config.clickhouse_enabled);

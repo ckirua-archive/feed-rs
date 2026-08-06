@@ -196,6 +196,33 @@ fn spot_ticker_fixture_decodes_without_bid_ask() {
 }
 
 #[test]
+fn orderbook1_fixture_decodes_top_of_book() {
+    let text = r#"{
+        "topic": "orderbook.1.BTCUSDT",
+        "type": "snapshot",
+        "ts": 1700000000400,
+        "data": {
+            "s": "BTCUSDT",
+            "b": [["44000.5", "12.5"]],
+            "a": [["44001.5", "3.25"]],
+            "u": 18521288,
+            "seq": 7961638724
+        }
+    }"#;
+    let update = decode_public_message(text, 1_700_000_000_430).unwrap();
+    let PublicUpdate::Orderbook(book) = update else {
+        panic!("expected orderbook update")
+    };
+    assert_eq!(book.symbol, "BTCUSDT");
+    assert!(book.snapshot);
+    assert_eq!(book.bids, vec![(44_000.5, 12.5)]);
+    assert_eq!(book.asks, vec![(44_001.5, 3.25)]);
+    assert_eq!(book.update_id, Some(18_521_288));
+    assert_eq!(book.sequence, Some(7_961_638_724));
+    assert_eq!(book.exchange_ts_ms, Some(1_700_000_000_400));
+}
+
+#[test]
 fn control_frames_decode_as_control_traffic() {
     let PublicUpdate::Subscription(ack) = decode_public_message(SUBSCRIBE_ACK, 1).unwrap() else {
         panic!("expected subscription ack")

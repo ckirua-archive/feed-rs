@@ -4,7 +4,7 @@
 //! callers must say which market a connection serves; each combined-stream
 //! session is bound to exactly one market.
 
-use binance_feed_ws::{BinanceUpdate, BookTickerEvent, TradeEvent};
+use binance_feed_ws::{BinanceUpdate, BookTickerEvent, DepthEvent, TradeEvent};
 use binance_types::{
     BookLevel, BookUpdate, FeedEvent, FixedPoint, MarketKey, MarketKind, TradeRecord, TradeUpdate,
 };
@@ -26,6 +26,7 @@ pub fn normalize_update(
     match update {
         BinanceUpdate::Trade(trade) => normalize_trade(trade, kind).map(Some),
         BinanceUpdate::BookTicker(ticker) => normalize_book_ticker(ticker, kind).map(Some),
+        BinanceUpdate::Depth(depth) => normalize_depth(depth, kind).map(Some),
         BinanceUpdate::SubscriptionAck { .. }
         | BinanceUpdate::Error { .. }
         | BinanceUpdate::Unknown { .. } => Ok(None),
@@ -66,6 +67,28 @@ pub fn normalize_book_ticker(
         exchange_ts_ms: ticker.transaction_time_ms.or(ticker.event_time_ms),
         received_at_ms: ticker.received_at_ms,
     }))
+}
+
+pub fn normalize_depth(depth: &DepthEvent, kind: MarketKind) -> Result<FeedEvent, NormalizeError> {
+    Ok(FeedEvent::BookUpdate(BookUpdate {
+        market: market_key(kind, &depth.symbol),
+        bids: levels(&depth.bids)?,
+        asks: levels(&depth.asks)?,
+        sequence: depth.update_id,
+        exchange_ts_ms: depth.transaction_time_ms.or(depth.event_time_ms),
+        received_at_ms: depth.received_at_ms,
+    }))
+}
+
+fn levels(rows: &[(f64, f64)]) -> Result<Vec<BookLevel>, NormalizeError> {
+    rows.iter()
+        .map(|(price, quantity)| {
+            Ok(BookLevel {
+                price: fp(*price)?,
+                quantity: fp(*quantity)?,
+            })
+        })
+        .collect()
 }
 
 fn market_key(kind: MarketKind, symbol: &str) -> MarketKey {
@@ -138,10 +161,26 @@ mod tests {
     }
 
     #[test]
+    fn depth5_normalizes_to_multi_level_book_update() {
+        let update = decoded(
+            r#"{"stream":"btcusdt@depth5@100ms","data":{"lastUpdateId":160,"bids":[["64999.9","3.1"],["64999.8","1.0"]],"asks":[["65000.1","2.2"],["65000.2","4.0"]]}}"#,
+        );
+        let event = normalize_update(&update, MarketKind::Spot).unwrap().unwrap();
+        let FeedEvent::BookUpdate(book) = event else {
+            panic!("expected book update, got {event:?}");
+        };
+        assert_eq!(book.market, MarketKey::spot("BTCUSDT"));
+        assert_eq!(book.sequence, Some(160));
+        assert_eq!(book.bids.len(), 2);
+        assert_eq!(book.asks.len(), 2);
+    }
+
+    #[test]
     fn control_traffic_is_not_market_data() {
         for text in [
             r#"{"result":null,"id":1}"#,
             r#"{"code":2,"msg":"Invalid request"}"#,
+            // Full `@depth` diff without levels stays unknown (we only subscribe depth5).
             r#"{"stream":"btcusdt@depth","data":{"e":"depthUpdate","s":"BTCUSDT"}}"#,
         ] {
             let update = decoded(text);

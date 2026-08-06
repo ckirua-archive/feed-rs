@@ -200,7 +200,9 @@ where I: IntoIterator<Item = &'a SpotSymbolInfo> {
     filter_spot(rows, &SpotFilter::new(max_symbols))
 }
 
-fn rank(base: &str, quote: QuoteCurrency) -> (usize, usize) {
+/// Majors-first rank used by universe truncation and depth5 top-N selection.
+/// Lower tuple sorts first (BTC/USDT before long-tail).
+pub fn major_rank(base: &str, quote: QuoteCurrency) -> (usize, usize) {
     let bases = [
         "BTC", "ETH", "SOL", "XRP", "BNB", "DOGE", "ADA", "LTC", "DOT", "LINK", "AVAX", "ATOM",
     ];
@@ -209,6 +211,10 @@ fn rank(base: &str, quote: QuoteCurrency) -> (usize, usize) {
         bases.iter().position(|x| *x == base).unwrap_or(bases.len()),
         quotes.iter().position(|x| *x == quote).unwrap_or(quotes.len()),
     )
+}
+
+fn rank(base: &str, quote: QuoteCurrency) -> (usize, usize) {
+    major_rank(base, quote)
 }
 
 impl Ord for AcceptedSpot {

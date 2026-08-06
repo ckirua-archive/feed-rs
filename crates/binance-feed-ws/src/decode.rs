@@ -37,10 +37,24 @@ pub struct BookTickerEvent {
     pub received_at_ms: u64,
 }
 
+/// Bounded partial book from `@depth5@100ms` (five levels, not full L2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepthEvent {
+    pub symbol: String,
+    pub bids: Vec<(f64, f64)>,
+    pub asks: Vec<(f64, f64)>,
+    pub update_id: Option<u64>,
+    pub first_update_id: Option<u64>,
+    pub event_time_ms: Option<u64>,
+    pub transaction_time_ms: Option<u64>,
+    pub received_at_ms: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum BinanceUpdate {
     Trade(TradeEvent),
     BookTicker(BookTickerEvent),
+    Depth(DepthEvent),
     /// `{"result":null,"id":N}` acknowledgement for SUBSCRIBE/UNSUBSCRIBE.
     SubscriptionAck { id: Option<u64> },
     /// `{"code":..,"msg":".."}` control error.
@@ -97,18 +111,42 @@ fn decode_data(
             message: message.to_owned(),
         });
     }
+    let stream_is_depth5 = stream
+        .as_deref()
+        .is_some_and(|name| name.contains("@depth5"));
     match object.get("e").and_then(Value::as_str) {
         Some("trade") => parse_trade(object, "trade", false, received_at_ms),
         Some("aggTrade") => parse_trade(object, "aggTrade", true, received_at_ms),
         Some("bookTicker") => parse_book_ticker(object, received_at_ms),
+        Some("depthUpdate") if stream_is_depth5 || has_depth_levels(object) => {
+            parse_depth(object, stream.as_deref(), received_at_ms)
+        }
         // Spot bookTicker has no event-type field: identify it by shape.
         None if is_book_ticker_shape(object) => parse_book_ticker(object, received_at_ms),
+        // Spot `@depth5@100ms` payloads use lastUpdateId + bids/asks arrays.
+        None if stream_is_depth5 || is_partial_depth_shape(object) => {
+            parse_depth(object, stream.as_deref(), received_at_ms)
+        }
         _ => Ok(BinanceUpdate::Unknown { stream, data: Value::Object(object.clone()) }),
     }
 }
 
 fn is_book_ticker_shape(object: &Map<String, Value>) -> bool {
     ["s", "b", "B", "a", "A"].iter().all(|key| object.contains_key(*key))
+        && !object.contains_key("bids")
+        && !object.contains_key("asks")
+}
+
+fn is_partial_depth_shape(object: &Map<String, Value>) -> bool {
+    object.contains_key("lastUpdateId")
+        && (object.contains_key("bids") || object.contains_key("asks"))
+}
+
+fn has_depth_levels(object: &Map<String, Value>) -> bool {
+    object.get("b").and_then(Value::as_array).is_some()
+        || object.get("a").and_then(Value::as_array).is_some()
+        || object.get("bids").and_then(Value::as_array).is_some()
+        || object.get("asks").and_then(Value::as_array).is_some()
 }
 
 fn parse_trade(
@@ -148,6 +186,54 @@ fn parse_book_ticker(
     }))
 }
 
+fn parse_depth(
+    object: &Map<String, Value>,
+    stream: Option<&str>,
+    received_at_ms: u64,
+) -> Result<BinanceUpdate, DecodeError> {
+    const KIND: &str = "depth5";
+    let symbol = symbol(object, KIND)
+        .or_else(|_| {
+            symbol_from_stream(stream).ok_or_else(|| malformed(KIND, "missing symbol"))
+        })?;
+    Ok(BinanceUpdate::Depth(DepthEvent {
+        symbol,
+        bids: parse_levels(object, &["b", "bids"], KIND)?,
+        asks: parse_levels(object, &["a", "asks"], KIND)?,
+        update_id: number_u64(object.get("u").or_else(|| object.get("lastUpdateId"))),
+        first_update_id: number_u64(object.get("U")),
+        event_time_ms: number_u64(object.get("E")),
+        transaction_time_ms: number_u64(object.get("T")),
+        received_at_ms,
+    }))
+}
+
+fn parse_levels(
+    object: &Map<String, Value>,
+    keys: &[&str],
+    kind: &str,
+) -> Result<Vec<(f64, f64)>, DecodeError> {
+    let Some(rows) = keys.iter().find_map(|key| object.get(*key).and_then(Value::as_array)) else {
+        return Ok(Vec::new());
+    };
+    let mut levels = Vec::with_capacity(rows.len().min(5));
+    for row in rows.iter().take(5) {
+        let pair = row
+            .as_array()
+            .ok_or_else(|| malformed(kind, "level must be [price, qty]"))?;
+        let price = pair
+            .first()
+            .and_then(number)
+            .ok_or_else(|| malformed(kind, "missing level price"))?;
+        let quantity = pair
+            .get(1)
+            .and_then(number)
+            .ok_or_else(|| malformed(kind, "missing level quantity"))?;
+        levels.push((price, quantity));
+    }
+    Ok(levels)
+}
+
 fn symbol(object: &Map<String, Value>, kind: &str) -> Result<String, DecodeError> {
     object
         .get("s")
@@ -155,6 +241,14 @@ fn symbol(object: &Map<String, Value>, kind: &str) -> Result<String, DecodeError
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| malformed(kind, "missing symbol"))
+}
+
+fn symbol_from_stream(stream: Option<&str>) -> Option<String> {
+    stream?
+        .split('@')
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_ascii_uppercase())
 }
 
 fn required_number(object: &Map<String, Value>, key: &str, kind: &str) -> Result<f64, DecodeError> {

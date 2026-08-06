@@ -1,13 +1,20 @@
-use crate::{MarketKey, SymbolRegistry};
+use crate::universe::major_rank;
+use crate::{MarketKey, QuoteCurrency, Symbol, SymbolRegistry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Launch-capped public channels: trades and bookTicker only. Full depth is a
-/// deliberate non-goal for the initial Binance venue rollout.
+/// Default depth5 budget within the capped universe (majors-first proxy for
+/// volume). Keeps partial-book traffic bounded relative to trades+bookTicker.
+pub const DEFAULT_DEPTH5_MAX_SYMBOLS: usize = 20;
+
+/// Public channels: trades, bookTicker, and optional bounded `@depth5@100ms`
+/// on the top-N majors within the symbol cap.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum FeedChannel {
     Trades,
     Ticker,
+    /// Partial book depth (5 levels @ 100ms). Not full infinite L2.
+    Depth5,
 }
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -20,18 +27,47 @@ impl SubscriptionKey {
     pub fn market(market: MarketKey, channel: FeedChannel) -> Self { Self::new(market, channel) }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SubscriptionState {
     desired: BTreeSet<SubscriptionKey>,
     acknowledged: BTreeSet<SubscriptionKey>,
     #[serde(skip)] pending_subscribe: BTreeSet<SubscriptionKey>,
     #[serde(skip)] pending_unsubscribe: BTreeSet<SubscriptionKey>,
+    /// How many active markets (majors-first) also subscribe to Depth5.
+    #[serde(default = "default_depth5_max")]
+    depth5_max_symbols: usize,
 }
+fn default_depth5_max() -> usize { DEFAULT_DEPTH5_MAX_SYMBOLS }
+
+impl Default for SubscriptionState {
+    fn default() -> Self {
+        Self {
+            desired: BTreeSet::new(),
+            acknowledged: BTreeSet::new(),
+            pending_subscribe: BTreeSet::new(),
+            pending_unsubscribe: BTreeSet::new(),
+            depth5_max_symbols: DEFAULT_DEPTH5_MAX_SYMBOLS,
+        }
+    }
+}
+
 impl SubscriptionState {
     pub fn new() -> Self { Self::default() }
-    pub fn from_registry(registry: &SymbolRegistry) -> Self { let mut state = Self::new(); state.set_registry(registry); state }
+    pub fn from_registry(registry: &SymbolRegistry) -> Self {
+        Self::from_registry_with_depth(registry, DEFAULT_DEPTH5_MAX_SYMBOLS)
+    }
+    pub fn from_registry_with_depth(registry: &SymbolRegistry, depth5_max_symbols: usize) -> Self {
+        let mut state = Self::new();
+        state.depth5_max_symbols = depth5_max_symbols;
+        state.set_registry(registry);
+        state
+    }
+    pub fn depth5_max_symbols(&self) -> usize { self.depth5_max_symbols }
+    pub fn set_depth5_max_symbols(&mut self, depth5_max_symbols: usize) {
+        self.depth5_max_symbols = depth5_max_symbols;
+    }
     pub fn set_registry(&mut self, registry: &SymbolRegistry) {
-        let next = desired_for_registry(registry);
+        let next = desired_for_registry(registry, self.depth5_max_symbols);
         self.pending_unsubscribe = self.acknowledged.difference(&next).cloned().collect();
         self.pending_subscribe = next.difference(&self.acknowledged).cloned().collect();
         self.desired = next;
@@ -51,11 +87,47 @@ impl SubscriptionState {
     pub fn clear_transport_acknowledgements(&mut self) { self.acknowledged.clear(); self.pending_unsubscribe.clear(); self.pending_subscribe = self.desired.clone(); }
     pub fn on_disconnect(&mut self) { self.clear_transport_acknowledgements(); }
 }
-fn desired_for_registry(registry: &SymbolRegistry) -> BTreeSet<SubscriptionKey> {
-    registry.symbols().iter().filter(|s| s.is_active()).flat_map(|s| {
+
+fn desired_for_registry(registry: &SymbolRegistry, depth5_max_symbols: usize) -> BTreeSet<SubscriptionKey> {
+    let active: Vec<&Symbol> = registry.symbols().iter().filter(|s| s.is_active()).collect();
+    let depth_markets = depth5_markets(&active, depth5_max_symbols);
+    active.into_iter().flat_map(|s| {
         let market = s.key.clone();
-        [FeedChannel::Trades, FeedChannel::Ticker]
-            .into_iter()
-            .map(move |channel| SubscriptionKey::new(market.clone(), channel))
+        let mut channels = vec![FeedChannel::Trades, FeedChannel::Ticker];
+        if depth_markets.contains(&market) {
+            channels.push(FeedChannel::Depth5);
+        }
+        channels.into_iter().map(move |channel| SubscriptionKey::new(market.clone(), channel))
     }).collect()
+}
+
+/// Select up to `max` active markets for Depth5: futures before spot, then
+/// majors-first (volume proxy without a live ticker call).
+fn depth5_markets(active: &[&Symbol], max: usize) -> BTreeSet<MarketKey> {
+    if max == 0 {
+        return BTreeSet::new();
+    }
+    let mut ranked = active.to_vec();
+    ranked.sort_by(|a, b| {
+        a.key.kind.cmp(&b.key.kind)
+            .then_with(|| depth_rank(a).cmp(&depth_rank(b)))
+            .then_with(|| a.key.symbol.cmp(&b.key.symbol))
+    });
+    ranked.into_iter().take(max).map(|s| s.key.clone()).collect()
+}
+
+fn depth_rank(symbol: &Symbol) -> (usize, usize) {
+    let base = symbol.base.as_deref().unwrap_or("");
+    let quote = symbol.quote.unwrap_or(QuoteCurrency::Other);
+    if base.is_empty() {
+        // Fall back to peeling a known quote suffix from the ticker.
+        let upper = symbol.key.symbol.to_ascii_uppercase();
+        for (suffix, q) in [("USDT", QuoteCurrency::Usdt), ("USDC", QuoteCurrency::Usdc)] {
+            if let Some(base) = upper.strip_suffix(suffix) {
+                return major_rank(base, q);
+            }
+        }
+        return (usize::MAX, usize::MAX);
+    }
+    major_rank(base, quote)
 }

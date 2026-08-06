@@ -117,7 +117,7 @@ mod tests {
     }
 
     #[test]
-    fn subscription_topics_cover_trades_and_ticker_only() {
+    fn subscription_topics_cover_trades_ticker_and_orderbook1() {
         let registry =
             SymbolRegistry::from_metadata([MetadataSymbol::linear("BTCUSDT", "LinearPerpetual")])
                 .unwrap();
@@ -127,7 +127,14 @@ mod tests {
             .iter()
             .map(SubscriptionKey::topic)
             .collect::<Vec<_>>();
-        assert_eq!(topics, vec!["publicTrade.BTCUSDT", "tickers.BTCUSDT"]);
+        assert_eq!(
+            topics,
+            vec![
+                "publicTrade.BTCUSDT",
+                "tickers.BTCUSDT",
+                "orderbook.1.BTCUSDT"
+            ]
+        );
         assert_eq!(
             FeedChannel::from_topic("publicTrade.BTCUSDT"),
             Some((FeedChannel::Trades, "BTCUSDT"))
@@ -136,6 +143,11 @@ mod tests {
             FeedChannel::from_topic("tickers.ETHUSDT"),
             Some((FeedChannel::Ticker, "ETHUSDT"))
         );
+        assert_eq!(
+            FeedChannel::from_topic("orderbook.1.BTCUSDT"),
+            Some((FeedChannel::Orderbook1, "BTCUSDT"))
+        );
+        // Deeper books remain unsupported.
         assert_eq!(FeedChannel::from_topic("orderbook.50.BTCUSDT"), None);
     }
 

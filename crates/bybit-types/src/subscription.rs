@@ -2,11 +2,14 @@ use crate::{MarketKey, SymbolRegistry};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Launch-capped public channels: trades and ticker only (no full depth).
+/// Public channels: trades, ticker, and bounded top-of-book depth
+/// (`orderbook.1`). Deeper books (`.50`/`.200`) stay out of scope.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub enum FeedChannel {
     Trades,
     Ticker,
+    /// Bybit v5 `orderbook.1.<symbol>` — one level per side.
+    Orderbook1,
 }
 
 impl FeedChannel {
@@ -15,15 +18,19 @@ impl FeedChannel {
         match self {
             Self::Trades => format!("publicTrade.{symbol}"),
             Self::Ticker => format!("tickers.{symbol}"),
+            Self::Orderbook1 => format!("orderbook.1.{symbol}"),
         }
     }
-    /// Parse a Bybit v5 public topic (`publicTrade.<symbol>` / `tickers.<symbol>`).
+    /// Parse a Bybit v5 public topic for launch channels.
     pub fn from_topic(topic: &str) -> Option<(Self, &str)> {
         if let Some(symbol) = topic.strip_prefix("publicTrade.") {
             return Some((Self::Trades, symbol));
         }
         if let Some(symbol) = topic.strip_prefix("tickers.") {
             return Some((Self::Ticker, symbol));
+        }
+        if let Some(symbol) = topic.strip_prefix("orderbook.1.") {
+            return Some((Self::Orderbook1, symbol));
         }
         None
     }
@@ -136,7 +143,7 @@ fn desired_for_registry(registry: &SymbolRegistry) -> BTreeSet<SubscriptionKey> 
         .filter(|s| s.is_active())
         .flat_map(|s| {
             let market = s.key.clone();
-            [FeedChannel::Trades, FeedChannel::Ticker]
+            [FeedChannel::Trades, FeedChannel::Ticker, FeedChannel::Orderbook1]
                 .into_iter()
                 .map(move |channel| SubscriptionKey::new(market.clone(), channel))
         })

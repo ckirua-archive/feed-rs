@@ -28,7 +28,8 @@ pub enum SessionError {
 /// Lowercase Binance stream name for one subscription key.
 ///
 /// Trades map to `@trade` on spot and `@aggTrade` on USD-M futures (futures
-/// has no raw trade stream); ticker maps to `@bookTicker` on both markets.
+/// has no raw trade stream); ticker maps to `@bookTicker` on both markets;
+/// Depth5 maps to the bounded `@depth5@100ms` partial-book stream.
 pub fn stream_name(key: &SubscriptionKey) -> Result<String, SessionError> {
     let symbol = key.market.symbol.trim().to_ascii_lowercase();
     if symbol.is_empty() {
@@ -41,6 +42,7 @@ pub fn stream_name(key: &SubscriptionKey) -> Result<String, SessionError> {
         (FeedChannel::Trades, true) => "aggTrade",
         (FeedChannel::Trades, false) => "trade",
         (FeedChannel::Ticker, _) => "bookTicker",
+        (FeedChannel::Depth5, _) => "depth5@100ms",
     };
     Ok(format!("{symbol}@{suffix}"))
 }

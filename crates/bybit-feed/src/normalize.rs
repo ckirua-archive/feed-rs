@@ -1,5 +1,9 @@
-use bybit_feed_ws::{PublicUpdate, TickerTopicUpdate, TradeTopicUpdate};
-use bybit_types::{FeedEvent, FixedPoint, MarketKey, MarketKind, TradeRecord, TradeUpdate};
+use bybit_feed_ws::{
+    OrderbookTopicUpdate, PublicUpdate, TickerTopicUpdate, TradeTopicUpdate,
+};
+use bybit_types::{
+    BookLevel, BookUpdate, FeedEvent, FixedPoint, MarketKey, MarketKind, TradeRecord, TradeUpdate,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error, Clone, PartialEq)]
@@ -20,6 +24,7 @@ pub fn normalize_public_update(
     match update {
         PublicUpdate::Trades(trades) => normalize_trades(trades, kind).map(Some),
         PublicUpdate::Ticker(ticker) => Ok(normalize_ticker(ticker)),
+        PublicUpdate::Orderbook(book) => normalize_orderbook(book, kind).map(Some),
         PublicUpdate::Subscription(_) | PublicUpdate::Pong | PublicUpdate::Unknown { .. } => {
             Ok(None)
         }
@@ -79,6 +84,31 @@ pub fn normalize_ticker(update: &TickerTopicUpdate) -> Option<FeedEvent> {
     })
 }
 
+pub fn normalize_orderbook(
+    update: &OrderbookTopicUpdate,
+    kind: MarketKind,
+) -> Result<FeedEvent, NormalizeError> {
+    Ok(FeedEvent::BookUpdate(BookUpdate {
+        market: MarketKey::new(kind, update.symbol.clone()),
+        bids: levels(&update.bids)?,
+        asks: levels(&update.asks)?,
+        sequence: update.sequence.or(update.update_id),
+        exchange_ts_ms: update.exchange_ts_ms,
+        received_at_ms: update.received_at_ms,
+    }))
+}
+
+fn levels(rows: &[(f64, f64)]) -> Result<Vec<BookLevel>, NormalizeError> {
+    rows.iter()
+        .map(|(price, quantity)| {
+            Ok(BookLevel {
+                price: fp(*price)?,
+                quantity: fp(*quantity)?,
+            })
+        })
+        .collect()
+}
+
 fn fp(value: f64) -> Result<FixedPoint, NormalizeError> {
     FixedPoint::parse(&value.to_string()).map_err(|_| NormalizeError::Invalid("number"))
 }
@@ -116,6 +146,19 @@ mod tests {
         "topic": "tickers.BTCUSDT",
         "ts": 1700000000300,
         "data": {"symbol": "BTCUSDT", "lastPrice": "44002.0", "volume24h": "1234.5"}
+    }"#;
+
+    const ORDERBOOK1_FIXTURE: &str = r#"{
+        "topic": "orderbook.1.BTCUSDT",
+        "type": "snapshot",
+        "ts": 1700000000400,
+        "data": {
+            "s": "BTCUSDT",
+            "b": [["44000.5", "12.5"]],
+            "a": [["44001.5", "3.25"]],
+            "u": 18521288,
+            "seq": 7961638724
+        }
     }"#;
 
     #[test]
@@ -172,6 +215,22 @@ mod tests {
                 timestamp_ms: 1_700_000_000_300,
             }
         );
+    }
+
+    #[test]
+    fn orderbook1_normalizes_to_typed_book_update() {
+        let update = decode_public_message(ORDERBOOK1_FIXTURE, 1_700_000_000_430).unwrap();
+        let event = normalize_public_update(&update, MarketKind::Linear)
+            .unwrap()
+            .unwrap();
+        let FeedEvent::BookUpdate(book) = event else {
+            panic!("expected BookUpdate, got {event:?}")
+        };
+        assert_eq!(book.market, MarketKey::linear("BTCUSDT"));
+        assert_eq!(book.sequence, Some(7_961_638_724));
+        assert_eq!(book.bids.len(), 1);
+        assert_eq!(book.asks.len(), 1);
+        assert_eq!(book.received_at_ms, 1_700_000_000_430);
     }
 
     #[test]

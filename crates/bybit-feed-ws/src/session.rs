@@ -395,7 +395,8 @@ impl PublicWsSession {
     {
         self.desired = desired.into_iter().collect();
     }
-    /// Keep only active symbols of `kind`; each gets trades and ticker topics.
+    /// Keep only active symbols of `kind`; each gets trades, ticker, and
+    /// bounded `orderbook.1` topics.
     pub fn reconcile(&mut self, registry: &SymbolRegistry, kind: MarketKind) {
         self.desired = registry
             .symbols()
@@ -405,6 +406,7 @@ impl PublicWsSession {
                 [
                     bybit_types::FeedChannel::Trades,
                     bybit_types::FeedChannel::Ticker,
+                    bybit_types::FeedChannel::Orderbook1,
                 ]
                 .into_iter()
                 .map(move |channel| SubscriptionKey::new(s.key.clone(), channel))

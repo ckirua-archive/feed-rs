@@ -13,8 +13,14 @@ pub use fixed::{FixedPoint, Price, Quantity};
 pub use identity::{IdentityError, MarketKey, MarketKind, QuoteCurrency, SymbolId};
 pub use journal::{JournalRecord, JournalSource};
 pub use registry::{AssetContextData, MetadataSymbol, RegistryDiff, RegistryError, RegistrySnapshot, Symbol, SymbolChange, SymbolRegistry};
-pub use subscription::{FeedChannel, SubscriptionKey, SubscriptionState};
-pub use universe::{accept_futures, accept_futures_with, accept_spot, filter_futures, filter_futures_default, filter_spot, filter_spot_default, AcceptedFutures, AcceptedSpot, FuturesFilter, FuturesSymbolInfo, RejectReason, SpotFilter, SpotSymbolInfo};
+pub use subscription::{
+    FeedChannel, SubscriptionKey, SubscriptionState, DEFAULT_DEPTH5_MAX_SYMBOLS,
+};
+pub use universe::{
+    accept_futures, accept_futures_with, accept_spot, filter_futures, filter_futures_default,
+    filter_spot, filter_spot_default, major_rank, AcceptedFutures, AcceptedSpot, FuturesFilter,
+    FuturesSymbolInfo, RejectReason, SpotFilter, SpotSymbolInfo,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -92,13 +98,24 @@ mod tests {
     }
 
     #[test]
-    fn desired_subscriptions_are_trades_and_ticker_only() {
-        let registry =
-            SymbolRegistry::from_metadata([MetadataSymbol::future("BTCUSDT", "PERPETUAL")])
-                .unwrap();
-        let state = SubscriptionState::from_registry(&registry);
-        assert_eq!(state.desired().len(), 2);
-        assert!(state
+    fn desired_subscriptions_include_bounded_depth5_for_top_n() {
+        let registry = SymbolRegistry::from_metadata([
+            MetadataSymbol::future("BTCUSDT", "PERPETUAL"),
+            MetadataSymbol::future("ETHUSDT", "PERPETUAL"),
+            MetadataSymbol::future("DOGEUSDT", "PERPETUAL"),
+        ])
+        .unwrap();
+        let state = SubscriptionState::from_registry_with_depth(&registry, 2);
+        assert_eq!(state.desired().len(), 8); // 3 markets × (trades+ticker) + 2 depth5
+        let depth: Vec<_> = state
+            .desired()
+            .iter()
+            .filter(|key| key.channel == FeedChannel::Depth5)
+            .map(|key| key.market.symbol.as_str())
+            .collect();
+        assert_eq!(depth, vec!["BTCUSDT", "ETHUSDT"]);
+        let none = SubscriptionState::from_registry_with_depth(&registry, 0);
+        assert!(none
             .desired()
             .iter()
             .all(|key| matches!(key.channel, FeedChannel::Trades | FeedChannel::Ticker)));

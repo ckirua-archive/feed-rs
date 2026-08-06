@@ -15,11 +15,14 @@ pub use binance_feed_ws::{
     RestTransport,
 };
 pub use config::{
-    ConfigError, FeedConfig, DEFAULT_FEED_PORT, DEFAULT_HEALTH_PORT, DEFAULT_MAX_SYMBOLS,
+    ConfigError, FeedConfig, DEFAULT_DEPTH5_MAX_SYMBOLS, DEFAULT_FEED_PORT, DEFAULT_HEALTH_PORT,
+    DEFAULT_MAX_SYMBOLS,
 };
 pub use core::{FeedCore, FeedCoreError, FeedHealth, Readiness};
 pub use health::HealthServer;
-pub use normalize::{normalize_book_ticker, normalize_trade, normalize_update, NormalizeError};
+pub use normalize::{
+    normalize_book_ticker, normalize_depth, normalize_trade, normalize_update, NormalizeError,
+};
 pub use server::FeedServer;
 pub use tcp::*;
 
@@ -39,7 +42,8 @@ use tokio::sync::{watch, RwLock};
 /// before any network transport is used.
 pub async fn run_live(config: FeedConfig, registry: SymbolRegistry) -> Result<(), std::io::Error> {
     let core = Arc::new(RwLock::new(
-        FeedCore::from_registry(registry.clone()).map_err(|e| std::io::Error::other(e.to_string()))?,
+        FeedCore::from_registry_with_depth(registry.clone(), config.depth5_max_symbols)
+            .map_err(|e| std::io::Error::other(e.to_string()))?,
     ));
     let persistence = PersistenceConfig::new(config.journal_path.clone())
         .with_queue_capacity(config.persistence_queue_capacity)
@@ -326,6 +330,7 @@ fn update_received_at_ms(update: &BinanceUpdate) -> Option<u64> {
     match update {
         BinanceUpdate::Trade(value) => Some(value.received_at_ms),
         BinanceUpdate::BookTicker(value) => Some(value.received_at_ms),
+        BinanceUpdate::Depth(value) => Some(value.received_at_ms),
         BinanceUpdate::SubscriptionAck { .. }
         | BinanceUpdate::Error { .. }
         | BinanceUpdate::Unknown { .. } => None,
@@ -367,9 +372,10 @@ mod tests {
             MetadataSymbol::spot("ETHUSDT", "ETH", QuoteCurrency::Usdt),
         ])
         .unwrap();
-        let core = FeedCore::from_registry(registry).unwrap();
+        let core = FeedCore::from_registry_with_depth(registry, 1).unwrap();
         let desired = core.desired_subscriptions();
-        assert_eq!(desired.len(), 4);
+        // Futures BTC gets trades+ticker+depth5; spot ETH gets trades+ticker only (depth budget=1).
+        assert_eq!(desired.len(), 5);
         let futures_streams: Vec<String> = desired
             .iter()
             .filter(|key| key.market.is_future())
@@ -380,11 +386,16 @@ mod tests {
             .filter(|key| key.market.is_spot())
             .map(|key| stream_name(key).unwrap())
             .collect();
-        assert_eq!(futures_streams, ["btcusdt@aggTrade", "btcusdt@bookTicker"]);
+        assert_eq!(
+            futures_streams,
+            [
+                "btcusdt@aggTrade",
+                "btcusdt@bookTicker",
+                "btcusdt@depth5@100ms"
+            ]
+        );
         assert_eq!(spot_streams, ["ethusdt@trade", "ethusdt@bookTicker"]);
-        assert!(desired
-            .iter()
-            .all(|key| matches!(key.channel, FeedChannel::Trades | FeedChannel::Ticker)));
+        assert!(desired.iter().any(|key| key.channel == FeedChannel::Depth5));
     }
 
     #[test]
@@ -392,7 +403,7 @@ mod tests {
         let registry =
             SymbolRegistry::from_metadata([MetadataSymbol::future("BTCUSDT", "PERPETUAL")])
                 .unwrap();
-        let core = FeedCore::from_registry(registry).unwrap();
+        let core = FeedCore::from_registry_with_depth(registry, 1).unwrap();
         let desired = core.desired_subscriptions();
         let futures_keys: Vec<SubscriptionKey> = desired
             .iter()
@@ -410,7 +421,7 @@ mod tests {
                 .expect("futures session");
         assert_eq!(
             futures_session.connection_url().unwrap(),
-            "wss://fstream.binance.com/stream?streams=btcusdt@aggTrade/btcusdt@bookTicker"
+            "wss://fstream.binance.com/stream?streams=btcusdt@aggTrade/btcusdt@bookTicker/btcusdt@depth5@100ms"
         );
         assert!(market_session(binance_feed_ws::SPOT_COMBINED_ENDPOINT, &spot_keys)
             .unwrap()

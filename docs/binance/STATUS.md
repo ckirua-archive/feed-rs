@@ -11,11 +11,12 @@ cloned from the kraken shared-crate pattern:
 - `crates/binance-types`: market identity (`MarketKey`, `SymbolId`), symbol
   registry with snapshots/diffs, the normalized `FeedEvent` model,
   fail-closed universe filters for `exchangeInfo` rows, trades+bookTicker
+  plus bounded `@depth5@100ms` on top-N majors within the symbol cap,
   subscription state, and the framed named-MessagePack journal codec.
 - `crates/binance-feed-ws`: REST `exchangeInfo` discovery for spot and USD-M
   futures, combined-stream (`{endpoint}/stream?streams=a/b/c`) websocket
   session with bounded reconnect/backoff, and deterministic decoders for
-  `trade`, `aggTrade`, and `bookTicker` payloads.
+  `trade`, `aggTrade`, `bookTicker`, and `@depth5@100ms` payloads.
 - `crates/binance-feed`: `BINANCE_*` env config, normalization into typed
   `FeedEvent`s, MessagePack TCP fanout on `127.0.0.1:6403`,
   health/readiness/metrics on `127.0.0.1:6404`, journal-first persistence,
@@ -62,10 +63,10 @@ Discovery is fail-closed and futures-first under one total cap:
 ## Launch caps
 
 - `BINANCE_MAX_SYMBOLS=200` total across futures and spot.
-- Channels: **trades + bookTicker only**. Trades map to `@trade` on spot and
-  `@aggTrade` on USD-M futures (futures has no raw trade stream); bookTicker
-  maps to `@bookTicker` on both markets. Full depth (`@depth`) is a
-  deliberate non-goal for this rollout.
+- Channels: **trades + bookTicker** for the full cap; **`@depth5@100ms`**
+  (five levels) on the top `BINANCE_DEPTH5_MAX_SYMBOLS` (default 20)
+  majors-first markets within that cap. Full uncapped `@depth` remains out
+  of scope.
 - `BINANCE_FEED_LIVE=false` by default; live mode is an explicit opt-in.
 - `BINANCE_CLICKHOUSE_ENABLED=false` by default; enabling requires
   `CLICKHOUSE_HOST`, `CLICKHOUSE_USER`, and `CLICKHOUSE_PASSWORD` supplied
@@ -97,7 +98,7 @@ TTLs: `feed_events` 180 days, `trades` and `book_snapshots` 90 days,
 
 - Private trading, API keys, account endpoints, OMS, or order entry
 - Authenticated/user-data websocket streams (listenKey et al.)
-- Full order-book depth channels at launch
+- Full uncapped order-book depth (`@depth`) or depth beyond the top-N depth5 budget
 - COIN-M (inverse) futures and options
 - Sharing ports or ClickHouse DB names with sibling feeds
 - Touching other venue crates, `feed-parquet`, or live systemd services

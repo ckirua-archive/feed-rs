@@ -15,13 +15,14 @@ pattern:
   (spot + linear, cursor-paginated), public WebSocket sessions with bounded
   reconnect/backoff and app-level ping/pong, batched subscribe/unsubscribe
   with `req_id` acknowledgement correlation, and JSON decode for
-  `publicTrade.*` and `tickers.*` topics.
+  `publicTrade.*`, `tickers.*`, and `orderbook.1.*` topics.
 - `bybit-feed` — the service: config from `BYBIT_*` env, normalization to
   `FeedEvent`, loopback MessagePack TCP fanout, HTTP observability, and
   journal-first persistence with optional ClickHouse projection.
 
-Explicitly out of scope at launch: private/authenticated streams, order books
-(`orderbook.*`), klines, inverse and option categories, and any trading.
+Explicitly out of scope at launch: private/authenticated streams, deeper
+order books (`orderbook.50` / `.200`), klines, inverse and option categories,
+and any trading. Bounded `orderbook.1` is subscribed for research TOB parity.
 
 ## Universe policy
 
@@ -43,7 +44,7 @@ Explicitly out of scope at launch: private/authenticated streams, order books
 | --- | --- | --- |
 | `BYBIT_FEED_LIVE` | `false` | Dry-run/config-only by default; live requires explicit opt-in. |
 | `BYBIT_MAX_SYMBOLS` | `200` | Cap across spot + linear combined. |
-| Channels | `publicTrade`, `tickers` | Fixed in code; no order-book depth at launch. |
+| Channels | `publicTrade`, `tickers`, `orderbook.1` | Bounded TOB depth for the capped set; deeper books out of scope. |
 | `BYBIT_CLICKHOUSE_ENABLED` | `false` | Journal-first; ClickHouse fanout is opt-in. |
 
 ## Runtime layout
@@ -67,9 +68,9 @@ Explicitly out of scope at launch: private/authenticated streams, order books
 - [x] `bybit-types`: identity, registry, universe filter, `FeedEvent`,
       journal codec with deterministic round-trip tests.
 - [x] `bybit-feed-ws`: discovery pagination from fixtures, decode of
-      `publicTrade`/`tickers`/control frames from fixtures, session behavior
-      (subscribe batching, `req_id` ack correlation, rejection handling,
-      reconnect-and-resubscribe) against a mock transport.
+      `publicTrade`/`tickers`/`orderbook.1`/control frames from fixtures,
+      session behavior (subscribe batching, `req_id` ack correlation,
+      rejection handling, reconnect-and-resubscribe) against a mock transport.
 - [x] `bybit-feed`: config parsing, normalization, TCP fanout wire contract,
       health/readiness, journal-first fanout with ClickHouse replay,
       checkpoint and dead-letter routing, fault tests (discovery transport
