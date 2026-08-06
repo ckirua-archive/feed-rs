@@ -42,7 +42,7 @@ Explicitly out of scope at launch: private/authenticated streams, order books
 | Knob | Value | Notes |
 | --- | --- | --- |
 | `BYBIT_FEED_LIVE` | `false` | Dry-run/config-only by default; live requires explicit opt-in. |
-| `BYBIT_MAX_SYMBOLS` | `50` | Cap across spot + linear combined. |
+| `BYBIT_MAX_SYMBOLS` | `200` | Cap across spot + linear combined. |
 | Channels | `publicTrade`, `tickers` | Fixed in code; no order-book depth at launch. |
 | `BYBIT_CLICKHOUSE_ENABLED` | `false` | Journal-first; ClickHouse fanout is opt-in. |
 

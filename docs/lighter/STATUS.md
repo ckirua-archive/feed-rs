@@ -7,7 +7,7 @@ pattern: `lighter-types`, `lighter-feed-ws`, `lighter-feed`.
 - Health HTTP (`/healthz`, `/readyz`, `/metrics`): `127.0.0.1:6604`
 - Env prefix: `LIGHTER_` (ClickHouse creds use the shared `CLICKHOUSE_*` names)
 - ClickHouse database: `lighter` (`crates/lighter-feed/schema.sql`)
-- Launch cap: `LIGHTER_MAX_SYMBOLS=50` (lowest market indices win, deterministic)
+- Launch cap: `LIGHTER_MAX_SYMBOLS=200` (lowest market indices win, deterministic)
 - `LIGHTER_FEED_LIVE` defaults to `false`; the binary validates config and exits
   without opening any network transport unless it is exactly enabled.
 
@@ -44,7 +44,7 @@ https://apidocs.lighter.xyz/docs/rate-limits (fetched 2026-08-06).
   `price`/`size` decimal strings, `is_maker_ask`, `type`
   (`trade`/`liquidation`/`deleverage`/`market-settlement`), `timestamp` (ms).
 - Limits: 255 concurrent connections, 500 subscriptions per connection. Two
-  channels x 50 markets = 100 subscriptions on one connection, well inside.
+  channels x 200 markets = 400 subscriptions on one connection, still inside.
 
 ### Subscribed in this slice
 

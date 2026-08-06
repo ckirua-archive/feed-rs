@@ -61,7 +61,7 @@ Discovery is fail-closed and futures-first under one total cap:
 
 ## Launch caps
 
-- `BINANCE_MAX_SYMBOLS=50` total across futures and spot.
+- `BINANCE_MAX_SYMBOLS=200` total across futures and spot.
 - Channels: **trades + bookTicker only**. Trades map to `@trade` on spot and
   `@aggTrade` on USD-M futures (futures has no raw trade stream); bookTicker
   maps to `@bookTicker` on both markets. Full depth (`@depth`) is a
