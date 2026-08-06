@@ -21,6 +21,9 @@ members = [
     "crates/kraken-feed-ws",
     "crates/kraken-journal",
     "crates/kraken-clickhouse",
+    "crates/lighter-types",
+    "crates/lighter-feed",
+    "crates/lighter-feed-ws",
     "crates/okx-feed",
 ]
 

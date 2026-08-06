@@ -1,0 +1,19 @@
+[package]
+name = "lighter-feed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+feed-clickhouse = { path = "../feed-clickhouse" }
+feed-health = { path = "../feed-health" }
+feed-tcp = { path = "../feed-tcp" }
+lighter-feed-ws = { path = "../lighter-feed-ws" }
+lighter-types = { path = "../lighter-types" }
+bytes.workspace = true
+reqwest.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
