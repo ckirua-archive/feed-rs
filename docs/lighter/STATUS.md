@@ -7,7 +7,10 @@ pattern: `lighter-types`, `lighter-feed-ws`, `lighter-feed`.
 - Health HTTP (`/healthz`, `/readyz`, `/metrics`): `127.0.0.1:6604`
 - Env prefix: `LIGHTER_` (ClickHouse creds use the shared `CLICKHOUSE_*` names)
 - ClickHouse database: `lighter` (`crates/lighter-feed/schema.sql`)
-- Launch cap: `LIGHTER_MAX_SYMBOLS=200` (lowest market indices win, deterministic)
+- Launch cap: `LIGHTER_MAX_SYMBOLS=50` (lowest market indices win, deterministic).
+  **Max safe single-connection default until multi-connection sharding exists.**
+  Live deploy at 200 crash-looped with websocket `code=30009 Too Many Websocket
+  Messages!`; production rolled back to 50 and recovered.
 - `LIGHTER_FEED_LIVE` defaults to `false`; the binary validates config and exits
   without opening any network transport unless it is exactly enabled.
 
@@ -44,7 +47,12 @@ https://apidocs.lighter.xyz/docs/rate-limits (fetched 2026-08-06).
   `price`/`size` decimal strings, `is_maker_ask`, `type`
   (`trade`/`liquidation`/`deleverage`/`market-settlement`), `timestamp` (ms).
 - Limits: 255 concurrent connections, 500 subscriptions per connection. Two
-  channels x 200 markets = 400 subscriptions on one connection, still inside.
+  channels x 50 markets = 100 subscriptions on one connection (well inside the
+  500/sub limit). **Message-rate limit is the binding constraint:** at
+  `LIGHTER_MAX_SYMBOLS=200` the live feed was disconnected with
+  `code=30009 Too Many Websocket Messages!` and systemd crash-looped until the
+  cap was rolled back to 50. Do not raise above 50 on a single connection until
+  multi-connection sharding (or confirmed higher safe message rates) exists.
 
 ### Subscribed in this slice
 

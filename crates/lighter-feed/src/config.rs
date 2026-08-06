@@ -5,7 +5,7 @@ use thiserror::Error;
 
 pub const DEFAULT_FEED_PORT: u16 = 6603;
 pub const DEFAULT_HEALTH_PORT: u16 = 6604;
-pub const DEFAULT_MAX_SYMBOLS: usize = 200;
+pub const DEFAULT_MAX_SYMBOLS: usize = 50;
 pub const DEFAULT_REST_URL: &str = "https://mainnet.zklighter.elliot.ai/api/v1/orderBooks";
 pub const DEFAULT_WS_URL: &str = "wss://mainnet.zklighter.elliot.ai/stream";
 pub const DEFAULT_JOURNAL_PATH: &str = "/var/lib/lighter-feed/journal/events.journal";
@@ -213,7 +213,7 @@ mod tests {
         assert_eq!(config.feed_host, "127.0.0.1");
         assert_eq!(config.feed_port, 6603);
         assert_eq!(config.health_port, 6604);
-        assert_eq!(config.max_symbols, 200);
+        assert_eq!(config.max_symbols, 50);
         assert_eq!(config.clickhouse_database, "lighter");
         assert_eq!(config.journal_path.to_str().unwrap(), "/var/lib/lighter-feed/journal/events.journal");
         assert!(config.rest_url.contains("mainnet.zklighter.elliot.ai/api/v1/orderBooks"));
