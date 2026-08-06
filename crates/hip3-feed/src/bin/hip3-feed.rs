@@ -740,7 +740,34 @@ enum SlotCommand {
 enum SlotEvent {
     Frame(hip3_feed_ws::DecodedFrame),
     Refresh(hip3_feed_ws::RefreshReport),
-    Reconnected,
+    Reconnected(SlotId),
+}
+
+fn slot_owns_key(slot: SlotId, key: &SubscriptionKey) -> bool {
+    match slot {
+        SlotId::Global => key.market.is_none(),
+        SlotId::Market => key.market.is_some(),
+    }
+}
+
+/// Clear transport acknowledgements for exactly one websocket slot.
+///
+/// The Global and Market subscription sets live on independent connections, so
+/// a reconnect only voids the acknowledgements of the slot that dropped.
+/// Wiping the whole shared state here would leave the *other* slot's keys
+/// permanently pending: that slot's connection stayed healthy, it never
+/// re-sends its subscriptions, and therefore nothing would ever re-acknowledge
+/// them (live incident 2026-08-06: a Market reconnect cleared the Global acks
+/// and `hip3_feed_subscription_pending` was stuck at 6 until restart).
+fn clear_slot_acknowledgements(subscriptions: &mut SubscriptionState, slot: SlotId) {
+    let keys = subscriptions
+        .desired()
+        .iter()
+        .chain(subscriptions.acknowledged().iter())
+        .filter(|key| slot_owns_key(slot, key))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    subscriptions.mark_unacknowledged(keys);
 }
 const MAX_REJECTED_SUBSCRIPTION_RETRIES: u32 = 3;
 const MIN_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -1236,7 +1263,9 @@ async fn run_slot(
                 result = LiveWebSocketRunner::connect(config.clone()) => {
                     match result {
                         Ok(runner) => {
-                            if connected_once && events.send(SlotEvent::Reconnected).await.is_err() {
+                            if connected_once
+                                && events.send(SlotEvent::Reconnected(slot)).await.is_err()
+                            {
                                 return;
                             }
                             connected_once = true;
@@ -1643,10 +1672,13 @@ async fn run_live(
                             runtime.record_subscription_refresh(report);
                             publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse, journal_saturation_len).await;
                         }
-                        SlotEvent::Reconnected => {
+                        SlotEvent::Reconnected(slot) => {
                             runtime.record_reconnect();
-                            subscription_state.on_disconnect();
+                            clear_slot_acknowledgements(&mut subscription_state, slot);
                             observability.metrics.record_reconnect();
+                            observability.metrics.set_subscription_pending(
+                                subscription_state.missing_acknowledgements().len() as u64,
+                            );
                             observability.readiness.write().await.subscriptions_ready = false;
                             observability.request_health_publication();
                             publish_health(&observability, runtime, &fanout, &subscription_state, &timestamps, &health_monitor, clickhouse, journal_saturation_len).await;
@@ -2101,10 +2133,106 @@ mod initial_subscription_diagnostics_tests {
 }
 
 #[cfg(test)]
+mod slot_reconnect_readiness_tests {
+    use super::{clear_slot_acknowledgements, slot_owns_key, SlotId};
+    use hip3_feed::orchestrator::partition_subscriptions;
+    use hip3_types::{MetadataSymbol, SubscriptionState, SymbolRegistry};
+
+    fn state_with_all_acknowledged() -> SubscriptionState {
+        let registry = SymbolRegistry::complete_universe([
+            MetadataSymbol::hype_perp(0, 1),
+            MetadataSymbol::hype_spot(107, 1),
+            MetadataSymbol::hip3_perp("dex", "coin", 1, 0, 1),
+        ])
+        .expect("complete test registry");
+        let mut state = SubscriptionState::from_registry(&registry);
+        for key in state.desired().clone() {
+            state.acknowledge(key);
+        }
+        assert!(state.missing_acknowledgements().is_empty());
+        state
+    }
+
+    #[test]
+    fn slot_key_ownership_is_complementary() {
+        let state = state_with_all_acknowledged();
+        for key in state.desired() {
+            assert_ne!(
+                slot_owns_key(SlotId::Global, key),
+                slot_owns_key(SlotId::Market, key)
+            );
+        }
+    }
+
+    /// Regression for the 2026-08-06 incident: a reconnect on one websocket
+    /// slot must only clear that slot's acknowledgements. The previous code
+    /// cleared the whole shared state, so a Market reconnect erased the Global
+    /// acknowledgements and — because the Global connection stayed healthy and
+    /// never re-sent anything — `subscription_pending` was stuck until restart.
+    #[test]
+    fn reconnect_of_one_slot_preserves_the_other_slots_acknowledgements() {
+        let mut state = state_with_all_acknowledged();
+        let (global_keys, market_keys) = partition_subscriptions(state.desired());
+        assert!(!global_keys.is_empty());
+        assert!(!market_keys.is_empty());
+
+        // Global websocket drops; only Global keys become pending again.
+        clear_slot_acknowledgements(&mut state, SlotId::Global);
+        assert_eq!(state.missing_acknowledgements(), global_keys);
+        for key in &market_keys {
+            assert!(state.acknowledged().contains(key));
+        }
+
+        // Its resent subscriptions are re-acknowledged (possibly delayed).
+        for key in global_keys.clone() {
+            state.acknowledge(key);
+        }
+        assert!(state.missing_acknowledgements().is_empty());
+
+        // A later Market reconnect re-acknowledges the Market keys; Global
+        // acknowledgements must survive so pending drains to zero.
+        clear_slot_acknowledgements(&mut state, SlotId::Market);
+        assert_eq!(state.missing_acknowledgements(), market_keys);
+        for key in &global_keys {
+            assert!(state.acknowledged().contains(key));
+        }
+        for key in market_keys {
+            state.acknowledge(key);
+        }
+        assert!(state.missing_acknowledgements().is_empty());
+    }
+
+    /// A reconnect also voids acknowledgements the server held for keys that
+    /// are no longer desired: the new connection has no server-side state, so
+    /// no unsubscribe (or unsubscribe acknowledgement) is owed for them.
+    #[test]
+    fn reconnect_clears_stale_acknowledged_keys_of_that_slot() {
+        let mut state = state_with_all_acknowledged();
+        let reduced = SymbolRegistry::complete_universe([
+            MetadataSymbol::hype_perp(0, 1),
+            MetadataSymbol::hype_spot(107, 1),
+        ])
+        .expect("reduced test registry");
+        state.reconcile(&reduced);
+        assert!(!state.pending_unsubscribe().is_empty());
+
+        clear_slot_acknowledgements(&mut state, SlotId::Market);
+        assert!(state
+            .acknowledged()
+            .iter()
+            .all(|key| key.market.is_none()));
+        assert!(state
+            .pending_unsubscribe()
+            .iter()
+            .all(|key| key.market.is_none()));
+    }
+}
+
+#[cfg(test)]
 mod health_publication_tests {
     use super::{
         apply_authoritative_persistence_health, journal_saturation_len, persistence_snapshot_ready,
-        record_ingest_queue_metrics, HealthPublication, SlotEvent,
+        record_ingest_queue_metrics, HealthPublication, SlotEvent, SlotId,
     };
     use hip3_feed::{FeedHealthMonitor, FeedMetrics, HealthObservation, JournalHealth};
     use tokio::sync::mpsc;
@@ -2137,8 +2265,11 @@ mod health_publication_tests {
     fn ingest_queue_metrics_reflect_the_queue_after_dequeue() {
         let metrics = FeedMetrics::new();
         let (sender, mut receiver) = mpsc::channel(7);
-        sender.try_send(SlotEvent::Reconnected).unwrap();
-        assert!(matches!(receiver.try_recv(), Ok(SlotEvent::Reconnected)));
+        sender.try_send(SlotEvent::Reconnected(SlotId::Global)).unwrap();
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(SlotEvent::Reconnected(SlotId::Global))
+        ));
 
         record_ingest_queue_metrics(&metrics, &receiver);
 

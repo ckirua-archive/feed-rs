@@ -156,6 +156,70 @@ fn disconnect_clears_acknowledgements_but_resubscribe_retains_desired_state() {
     assert_eq!(session.desired(), &desired_before);
 }
 
+/// Global-slot reconnect where the resent subscribe acknowledgements are
+/// delayed (or the originals dropped): pending must stay observable until the
+/// delayed acknowledgements arrive, and must drain completely once they do —
+/// without disturbing the Market-slot keys of the same desired universe.
+#[test]
+fn global_reconnect_with_delayed_acks_drains_pending_on_late_acknowledgement() {
+    let registry = registry();
+    let mut session = SubscriptionSession::from_registry(MockTransport::new(), &registry);
+    session.initial_full_subscribe().expect("send initial subscriptions");
+
+    let global_acks = [
+        json!({ "type": "allMids" }),
+        json!({ "type": "allMids", "dex": "dex" }),
+        json!({ "type": "allDexsAssetCtxs" }),
+    ];
+    for subscription in &global_acks {
+        let event = session
+            .handle_message(&response("subscribe", subscription.clone()))
+            .expect("initial global acknowledgement should decode");
+        assert!(matches!(event, SessionEvent::Acknowledged(_)));
+    }
+    let global_keys: Vec<SubscriptionKey> = session
+        .acknowledged()
+        .iter()
+        .filter(|key| key.market.is_none())
+        .cloned()
+        .collect();
+    assert_eq!(global_keys.len(), global_acks.len());
+
+    // The Global websocket drops. Desired state survives; the resubscribe
+    // re-sends every global identity on the new connection.
+    session.prepare_reconnect();
+    session.transport_mut().take_messages();
+    let report = session.resubscribe().expect("resubscribe after reconnect");
+    for key in &global_keys {
+        assert!(report.subscribed.contains(key));
+        assert!(session.pending_subscriptions().contains(key));
+        assert!(!session.acknowledged().contains(key));
+    }
+
+    // Acks are delayed: a further refresh must not duplicate the in-flight
+    // requests (the periodic ack retry re-sends raw requests instead).
+    let sent_before = session.transport().messages().len();
+    assert!(session.refresh().expect("refresh with acks in flight").is_empty());
+    assert_eq!(session.transport().messages().len(), sent_before);
+
+    // The delayed acknowledgements finally arrive (for the original send or
+    // for a retry resend; the wire identity is the same) and drain pending.
+    for subscription in &global_acks {
+        let event = session
+            .handle_message(&response("subscribe", subscription.clone()))
+            .expect("delayed global acknowledgement should decode");
+        assert!(matches!(event, SessionEvent::Acknowledged(_)));
+    }
+    for key in &global_keys {
+        assert!(session.acknowledged().contains(key));
+        assert!(!session.pending_subscriptions().contains(key));
+    }
+    assert!(session
+        .missing_acknowledgements()
+        .iter()
+        .all(|key| key.market.is_some()));
+}
+
 #[test]
 fn initial_desired_set_has_exact_cardinality_and_unique_wire_identities() {
     let registry = registry();

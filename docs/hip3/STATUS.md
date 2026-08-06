@@ -55,6 +55,21 @@ acknowledgement retry fix and confirm that `subscription_pending` returns to
 zero without a service restart. Then retain a longer uninterrupted post-fix
 soak and final clean-shutdown reconciliation.
 
+**2026-08-06 stuck-pending root cause (fixed on `feat/hip3-global-reack`).**
+The live occurrence of `subscription_pending` stuck at 6 with `/readyz` 503 was
+not a failure of the per-connection acknowledgement retry: the Global slot did
+re-subscribe and re-acknowledge after its 15:22 reconnect
+(`subscription_acks_total=784` = 6 + 386 startup acks plus 6 + 386 reconnect
+re-acks). The defect was in shared readiness accounting: a `Reconnected` event
+from either websocket slot cleared the acknowledgements of *both* slots. The
+Market reconnect at 15:28 therefore erased the Global acknowledgements, and
+since the Global connection stayed healthy it never re-sent (and never
+re-acknowledged) anything, leaving its 6 keys pending until restart. The fix
+scopes the reconnect clearing to the reconnecting slot only
+(`clear_slot_acknowledgements` in `hip3-feed`), with deterministic regression
+tests for the full Global-then-Market reconnect sequence and for delayed
+Global re-acknowledgements at the session layer.
+
 ### Phase 1 acceptance gate (not yet passed)
 
 The remaining work is an evidence exercise, not a claim that the existing
