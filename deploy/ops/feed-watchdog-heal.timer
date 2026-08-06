@@ -1,0 +1,14 @@
+[Unit]
+Description=Schedule feed watchdog auto-heal (readyz / stale journal)
+Documentation=file:///opt/feed-rs/scripts/ops/README.md
+
+[Timer]
+Unit=feed-watchdog-heal.service
+OnBootSec=2m
+OnUnitActiveSec=5m
+AccuracySec=30s
+Persistent=true
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
