@@ -1,0 +1,16 @@
+# Prometheus scrape configuration for the loopback-only binance-feed service.
+# Merge this job into the deployment's Prometheus configuration; do not expose
+# 127.0.0.1:6404 outside the host or add credentials to this file.
+scrape_configs:
+  - job_name: binance-feed
+    metrics_path: /metrics
+    scheme: http
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    static_configs:
+      - targets:
+          - 127.0.0.1:6404
+        labels:
+          service: binance-feed
+          venue: binance
+          market_data: public
