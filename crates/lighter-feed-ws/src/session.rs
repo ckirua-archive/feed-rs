@@ -140,6 +140,9 @@ impl LighterWsSession {
 
             let subscriptions_failed = {
                 let mut failed = false;
+                // Lighter tracks unacked subscribe frames as inflight. Sending the
+                // full desired set without reading acks trips code 30010, so drain
+                // the socket between requests (and pace slightly).
                 for key in &self.desired {
                     match connection.send_subscription(key).await {
                         Ok(()) => {}
@@ -148,6 +151,42 @@ impl LighterWsSession {
                             break;
                         }
                         Err(error) => return Err(error),
+                    }
+                    // Opportunistically drain any ready frames (acks / pings /
+                    // errors) before queueing the next subscribe.
+                    loop {
+                        let drained = tokio::select! {
+                            biased;
+                            update = connection.next_update(now_ms()) => match update {
+                                Ok(Some(update)) => {
+                                    let is_error = matches!(&update, LighterUpdate::Error { .. });
+                                    on_update(update).await;
+                                    if is_error {
+                                        failed = true;
+                                        false
+                                    } else {
+                                        true
+                                    }
+                                }
+                                Ok(None) => {
+                                    failed = true;
+                                    false
+                                }
+                                Err(SessionError::WebSocket(_)) => {
+                                    failed = true;
+                                    false
+                                }
+                                Err(error) => return Err(error),
+                            },
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => false,
+                            result = shutdown.changed() => { let _ = result; return Ok(()) }
+                        };
+                        if !drained || failed {
+                            break;
+                        }
+                    }
+                    if failed {
+                        break;
                     }
                 }
                 failed
@@ -171,7 +210,13 @@ impl LighterWsSession {
                         result = shutdown.changed() => { let _ = result; return Ok(()) }
                     };
                     let Some(update) = next else { break };
+                    let is_error = matches!(&update, LighterUpdate::Error { .. });
                     on_update(update).await;
+                    if is_error {
+                        // Server error envelopes (including rate-limit) force a
+                        // clean reconnect rather than spinning on a poisoned socket.
+                        break;
+                    }
                 }
             }
 

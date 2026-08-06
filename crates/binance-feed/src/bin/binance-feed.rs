@@ -4,6 +4,9 @@ use binance_feed::{BinanceRestClient, FeedConfig, MetadataDiscovery};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Workspace builds may unify rustls with both `ring` and `aws-lc-rs` features
+    // (via feed-parquet/aws-sdk). Pick ring explicitly before any TLS clients start.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let config = FeedConfig::from_env()?;
     if !config.live {
         println!(

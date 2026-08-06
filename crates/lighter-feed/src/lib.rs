@@ -169,6 +169,15 @@ async fn run_ws_ingestion(
                         return;
                     }
                     LighterUpdate::Error { message } => {
+                        // Rate-limit / transient server errors should tear the
+                        // socket down for reconnect rather than kill the process.
+                        let transient = message.contains("Too Many Inflight")
+                            || message.contains("30010");
+                        if transient {
+                            let mut state = callback_core.write().await;
+                            state.mark_disconnected();
+                            return;
+                        }
                         *callback_error.lock().expect("adapter error mutex poisoned") =
                             Some(format!("Lighter websocket error: {message}"));
                         let _ = callback_shutdown.send(true);

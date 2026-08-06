@@ -7,6 +7,9 @@ use lighter_feed::{run_live, FeedConfig, MetadataDiscovery};
 
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
+    // Workspace builds may unify rustls with both `ring` and `aws-lc-rs` features
+    // (via feed-parquet/aws-sdk). Pick ring explicitly before any TLS clients start.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let config = FeedConfig::from_env().map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error.to_string()))?;
     if !config.is_live() {
         eprintln!(
