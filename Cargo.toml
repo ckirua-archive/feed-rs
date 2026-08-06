@@ -24,6 +24,9 @@ members = [
     "crates/kraken-feed-ws",
     "crates/kraken-journal",
     "crates/kraken-clickhouse",
+    "crates/bybit-types",
+    "crates/bybit-feed",
+    "crates/bybit-feed-ws",
     "crates/okx-feed",
 ]
 

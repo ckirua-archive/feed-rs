@@ -1,0 +1,25 @@
+{
+  "topic": "tickers.BTCUSDT",
+  "type": "snapshot",
+  "cs": 24987956059,
+  "ts": 1700000000200,
+  "data": {
+    "symbol": "BTCUSDT",
+    "tickDirection": "PlusTick",
+    "price24hPcnt": "0.017103",
+    "lastPrice": "44001.00",
+    "prevPrice24h": "43260.00",
+    "highPrice24h": "44499.00",
+    "lowPrice24h": "43151.00",
+    "markPrice": "44000.50",
+    "indexPrice": "44000.75",
+    "openInterest": "56323.121",
+    "turnover24h": "2352.94950046",
+    "volume24h": "49337318.98",
+    "fundingRate": "-0.001034",
+    "bid1Price": "44000.50",
+    "bid1Size": "12.5",
+    "ask1Price": "44001.50",
+    "ask1Size": "3.25"
+  }
+}
