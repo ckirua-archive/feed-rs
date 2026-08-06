@@ -27,6 +27,9 @@ members = [
     "crates/bybit-types",
     "crates/bybit-feed",
     "crates/bybit-feed-ws",
+    "crates/lighter-types",
+    "crates/lighter-feed",
+    "crates/lighter-feed-ws",
     "crates/okx-feed",
 ]
 
