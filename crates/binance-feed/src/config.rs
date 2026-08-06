@@ -6,8 +6,8 @@ use thiserror::Error;
 
 pub const DEFAULT_FEED_PORT: u16 = 6403;
 pub const DEFAULT_HEALTH_PORT: u16 = 6404;
-/// Launch cap: at most 50 symbols total (futures first, spot as bounded fill).
-pub const DEFAULT_MAX_SYMBOLS: usize = 50;
+/// Launch cap: at most 200 symbols total (futures first, spot as bounded fill).
+pub const DEFAULT_MAX_SYMBOLS: usize = 200;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(DEFAULT_HEALTH_PORT, 6404);
         assert_eq!(config.feed_port, 6403);
         assert_eq!(config.health_port, 6404);
-        assert_eq!(config.max_symbols, 50);
+        assert_eq!(config.max_symbols, 200);
         assert!(!config.live, "BINANCE_FEED_LIVE must default to false");
         assert!(!config.spot_enabled);
         assert!(!config.clickhouse_enabled);

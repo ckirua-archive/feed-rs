@@ -83,7 +83,7 @@ pub struct UniverseFilter {
 impl Default for UniverseFilter {
     fn default() -> Self {
         Self {
-            max_symbols: 50,
+            max_symbols: 200,
             allowed_quotes: ["USDT", "USDC"].into_iter().map(str::to_owned).collect(),
         }
     }

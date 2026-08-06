@@ -7,7 +7,7 @@ use thiserror::Error;
 pub const DEFAULT_FEED_PORT: u16 = 6503;
 pub const DEFAULT_HEALTH_PORT: u16 = 6504;
 /// Launch cap on the combined linear+spot market universe.
-pub const DEFAULT_MAX_SYMBOLS: usize = 50;
+pub const DEFAULT_MAX_SYMBOLS: usize = 200;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -304,10 +304,10 @@ mod tests {
         assert!(!config.clickhouse_enabled);
         assert_eq!(config.feed_port, 6503);
         assert_eq!(config.health_port, 6504);
-        assert_eq!(config.max_symbols, 50);
+        assert_eq!(config.max_symbols, 200);
         assert_eq!(config.clickhouse_database, "bybit");
         assert_eq!(config.persistence_ready_percent, 90);
-        assert_eq!(config.universe_filter().max_symbols, 50);
+        assert_eq!(config.universe_filter().max_symbols, 200);
     }
 
     #[test]
