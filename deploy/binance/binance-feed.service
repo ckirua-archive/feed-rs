@@ -1,0 +1,62 @@
+[Unit]
+Description=Binance public market-data feed
+Documentation=file:///opt/feed-rs/docs/binance/STATUS.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=binance-feed
+Group=binance-feed
+WorkingDirectory=/opt/feed-rs
+EnvironmentFile=/etc/binance-feed/binance-feed.env
+ExecStart=/opt/feed-rs/bin/binance-feed
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGINT
+TimeoutStartSec=180s
+TimeoutStopSec=45s
+
+# The feed may accept many local TCP clients and writes a durable journal.
+LimitNOFILE=65536
+LimitNPROC=512
+TasksMax=512
+LimitCORE=0
+UMask=0027
+
+# StateDirectory is created by systemd before ExecStart as binance-feed:binance-feed.
+StateDirectory=binance-feed
+StateDirectoryMode=0750
+RuntimeDirectory=binance-feed
+RuntimeDirectoryMode=0750
+ReadWritePaths=/var/lib/binance-feed
+
+# The service needs network access and its state directory, but no host
+# administration or private trading credentials.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelLogs=true
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

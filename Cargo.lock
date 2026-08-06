@@ -641,6 +641,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "binance-feed"
+version = "0.1.0"
+dependencies = [
+ "binance-feed-ws",
+ "binance-types",
+ "bytes",
+ "feed-clickhouse",
+ "feed-health",
+ "feed-tcp",
+ "reqwest",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
+name = "binance-feed-ws"
+version = "0.1.0"
+dependencies = [
+ "binance-types",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
+name = "binance-types"
+version = "0.1.0"
+dependencies = [
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
